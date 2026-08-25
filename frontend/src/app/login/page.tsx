@@ -3,7 +3,6 @@
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { supabaseBrowser } from "@/lib/supabase/client"
-import { determineRole } from "@/lib/auth/role"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from "@/components/ui/card"
@@ -27,8 +26,7 @@ export default function LoginPage() {
       })
       if (error) throw error
 
-      const role = await determineRole()
-      router.push(`/dashboard/${role === "super_admin" ? "admin" : role === "site_engineer" ? "engineer" : role}`)
+      router.push("/dashboard")
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Sign in failed")
     } finally {
