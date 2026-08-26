@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { notFound } from "next/navigation";
+import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { ToggleSwitch } from "./toggle-client";
 import { VISIBILITY_CATEGORIES } from "./types";
@@ -46,6 +47,13 @@ export default async function TransparencyPage({
           </div>
         </CardContent>
       </Card>
+
+      <Link
+        href={`/dashboard/owner/audit?project=${id}`}
+        className="inline-flex items-center text-sm text-muted-foreground hover:text-foreground transition-colors"
+      >
+        View audit history for this project →
+      </Link>
     </div>
   );
 }
