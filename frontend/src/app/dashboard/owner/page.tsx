@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardHeader,
@@ -129,11 +130,16 @@ export default async function OwnerDashboardPage() {
     <div className="space-y-8">
       {/* Org header */}
       {data.orgName && (
-        <div>
-          <h2 className="text-2xl font-bold">{data.orgName}</h2>
-          <p className="text-muted-foreground mt-1">
-            {data.projects.length} project{data.projects.length !== 1 ? "s" : ""}
-          </p>
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-2xl font-bold">{data.orgName}</h2>
+            <p className="text-muted-foreground mt-1">
+              {data.projects.length} project{data.projects.length !== 1 ? "s" : ""}
+            </p>
+          </div>
+          <Link href="/dashboard/owner/projects/new">
+            <Button>New Project</Button>
+          </Link>
         </div>
       )}
 
