@@ -17,6 +17,9 @@ export default function DashboardNav() {
   const role = pathname.split("/")[2] || ""
   const title = dashboardNames[role] || "Dashboard"
 
+  // Engineer layout has its own headers, skip this nav
+  if (role === "engineer") return null
+
   async function handleSignOut() {
     await supabaseBrowser.auth.signOut()
     router.push("/login")

@@ -17,7 +17,7 @@ export default async function DashboardLayout({
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-black">
       <DashboardNav />
-      <main className="p-8">{children}</main>
+      <div>{children}</div>
     </div>
   );
 }

@@ -150,7 +150,7 @@ export default function EngineerLayout({ children }: EngineerLayoutProps) {
         className={`
           fixed inset-y-0 left-0 z-50 w-72 bg-white border-r dark:bg-zinc-900 dark:border-zinc-800
           transform transition-transform duration-200 ease-in-out
-          lg:translate-x-0 lg:static lg:z-auto lg:w-64
+          lg:translate-x-0 lg:w-64
           ${sidebarOpen ? "translate-x-0" : "-translate-x-full"}
         `}
       >
