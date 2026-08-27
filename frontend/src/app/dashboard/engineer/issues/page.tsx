@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { supabaseBrowser } from "@/lib/supabase/client"
+import { useProjectChange } from "../hooks/use-project-change"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -46,8 +47,19 @@ export default function IssuesPage() {
     fetchIssues()
   }, [])
 
-  async function fetchIssues() {
-    const projectId = localStorage.getItem("currentProjectId")
+  useProjectChange((projectId) => {
+    if (projectId) {
+      setLoading(true)
+      setIssues([])
+      fetchIssues(projectId)
+    } else {
+      setLoading(false)
+      setIssues([])
+    }
+  })
+
+  async function fetchIssues(projectIdOverride?: string) {
+    const projectId = projectIdOverride || localStorage.getItem("currentProjectId")
     if (!projectId) {
       setLoading(false)
       return
@@ -89,7 +101,10 @@ export default function IssuesPage() {
       .select()
       .single()
 
-    if (!error && data) {
+    if (error) {
+      console.error("Insert error:", error)
+      alert(`Failed to create issue: ${error.message}`)
+    } else if (data) {
       setIssues((prev) => [data, ...prev])
       setFormData(defaultFormData)
       setShowForm(false)

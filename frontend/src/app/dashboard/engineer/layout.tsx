@@ -80,7 +80,12 @@ export default function EngineerLayout({ children }: EngineerLayoutProps) {
       if (projectList.length > 0) {
         const savedProjectId = localStorage.getItem("currentProjectId")
         const savedProject = projectList.find((p) => p.id === savedProjectId)
-        setCurrentProject(savedProject || projectList[0])
+        const resolved = savedProject || projectList[0]
+        setCurrentProject(resolved)
+        localStorage.setItem("currentProjectId", resolved.id)
+      } else {
+        setCurrentProject(null)
+        localStorage.removeItem("currentProjectId")
       }
     }
     setLoading(false)
@@ -90,10 +95,12 @@ export default function EngineerLayout({ children }: EngineerLayoutProps) {
     setCurrentProject(project)
     localStorage.setItem("currentProjectId", project.id)
     setSidebarOpen(false)
+    window.dispatchEvent(new CustomEvent("project-changed", { detail: { projectId: project.id } }))
   }
 
   async function handleSignOut() {
     await supabaseBrowser.auth.signOut()
+    localStorage.removeItem("currentProjectId")
     router.push("/login")
   }
 

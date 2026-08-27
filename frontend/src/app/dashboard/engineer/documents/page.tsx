@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from "react"
 import { supabaseBrowser } from "@/lib/supabase/client"
+import { useProjectChange } from "../hooks/use-project-change"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -46,8 +47,20 @@ export default function DocumentsPage() {
     fetchDocuments()
   }, [])
 
-  async function fetchDocuments() {
-    const projectId = localStorage.getItem("currentProjectId")
+  useProjectChange((projectId) => {
+    if (projectId) {
+      setLoading(true)
+      setSignedUrls({})
+      setDocuments([])
+      fetchDocuments(projectId)
+    } else {
+      setLoading(false)
+      setDocuments([])
+    }
+  })
+
+  async function fetchDocuments(projectIdOverride?: string) {
+    const projectId = projectIdOverride || localStorage.getItem("currentProjectId")
     if (!projectId) {
       setLoading(false)
       return
@@ -93,6 +106,7 @@ export default function DocumentsPage() {
 
     if (uploadError) {
       console.error("Upload error:", uploadError)
+      alert(`Failed to upload document: ${uploadError.message}`)
       setUploading(false)
       return
     }
@@ -111,7 +125,10 @@ export default function DocumentsPage() {
       .select()
       .single()
 
-    if (!insertError && data) {
+    if (insertError) {
+      console.error("Insert error:", insertError)
+      alert(`Failed to save document record: ${insertError.message}`)
+    } else if (data) {
       const url = await getDocumentUrl(data.storage_path)
       setSignedUrls((prev) => ({ ...prev, [data.id]: url }))
       setDocuments((prev) => [data, ...prev])

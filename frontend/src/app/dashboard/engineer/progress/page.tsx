@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { supabaseBrowser } from "@/lib/supabase/client"
+import { useProjectChange } from "../hooks/use-project-change"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
@@ -25,8 +26,19 @@ export default function ProgressPage() {
     fetchProgressData()
   }, [])
 
-  async function fetchProgressData() {
-    const projectId = localStorage.getItem("currentProjectId")
+  useProjectChange((projectId) => {
+    if (projectId) {
+      setLoading(true)
+      setProject(null)
+      setPhases([])
+      fetchProgressData(projectId)
+    } else {
+      setLoading(false)
+    }
+  })
+
+  async function fetchProgressData(projectIdOverride?: string) {
+    const projectId = projectIdOverride || localStorage.getItem("currentProjectId")
     if (!projectId) {
       setLoading(false)
       return

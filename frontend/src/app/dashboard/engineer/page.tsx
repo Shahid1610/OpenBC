@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { supabaseBrowser } from "@/lib/supabase/client"
+import { useProjectChange } from "./hooks/use-project-change"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -57,6 +58,17 @@ export default function EngineerDashboard() {
       setLoading(false)
     }
   }, [])
+
+  useProjectChange((projectId) => {
+    if (projectId) {
+      setCurrentProjectId(projectId)
+      setLoading(true)
+      fetchDashboardData(projectId)
+    } else {
+      setCurrentProjectId(null)
+      setLoading(false)
+    }
+  })
 
   async function fetchDashboardData(projectId: string) {
     const today = new Date().toISOString().split("T")[0]

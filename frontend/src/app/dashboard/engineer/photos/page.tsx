@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react"
 import { supabaseBrowser } from "@/lib/supabase/client"
+import { useProjectChange } from "../hooks/use-project-change"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -69,6 +70,18 @@ export default function PhotosPage() {
     getCurrentLocation()
   }, [])
 
+  useProjectChange((projectId) => {
+    if (projectId) {
+      setLoading(true)
+      setSignedUrls({})
+      setMedia([])
+      fetchMedia(projectId)
+    } else {
+      setLoading(false)
+      setMedia([])
+    }
+  })
+
   const getCurrentLocation = useCallback((showLoading = false) => {
     if (!navigator.geolocation) {
       setLocationError("Geolocation not supported by this device")
@@ -99,8 +112,8 @@ export default function PhotosPage() {
     )
   }, [])
 
-  async function fetchMedia() {
-    const projectId = localStorage.getItem("currentProjectId")
+  async function fetchMedia(projectIdOverride?: string) {
+    const projectId = projectIdOverride || localStorage.getItem("currentProjectId")
     if (!projectId) {
       setLoading(false)
       return
@@ -172,6 +185,7 @@ export default function PhotosPage() {
 
     if (uploadError) {
       console.error("Upload error:", uploadError)
+      alert(`Failed to upload photo: ${uploadError.message}`)
       setUploading(false)
       return
     }
@@ -194,7 +208,10 @@ export default function PhotosPage() {
       .select()
       .single()
 
-    if (!insertError && data) {
+    if (insertError) {
+      console.error("Insert error:", insertError)
+      alert(`Failed to save photo record: ${insertError.message}`)
+    } else if (data) {
       const url = await getMediaUrl(data.storage_path)
       setSignedUrls((prev) => ({ ...prev, [data.id]: url }))
       setMedia((prev) => [data, ...prev])

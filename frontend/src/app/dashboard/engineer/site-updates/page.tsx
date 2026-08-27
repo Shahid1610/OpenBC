@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { supabaseBrowser } from "@/lib/supabase/client"
+import { useProjectChange } from "../hooks/use-project-change"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -51,8 +52,19 @@ export default function SiteUpdatesPage() {
     fetchUpdates()
   }, [])
 
-  async function fetchUpdates() {
-    const projectId = localStorage.getItem("currentProjectId")
+  useProjectChange((projectId) => {
+    if (projectId) {
+      setLoading(true)
+      setUpdates([])
+      fetchUpdates(projectId)
+    } else {
+      setLoading(false)
+      setUpdates([])
+    }
+  })
+
+  async function fetchUpdates(projectIdOverride?: string) {
+    const projectId = projectIdOverride || localStorage.getItem("currentProjectId")
     if (!projectId) {
       setLoading(false)
       return
@@ -99,7 +111,10 @@ export default function SiteUpdatesPage() {
       .select()
       .single()
 
-    if (!error && data) {
+    if (error) {
+      console.error("Insert error:", error)
+      alert(`Failed to save site update: ${error.message}`)
+    } else if (data) {
       setUpdates((prev) => [data, ...prev])
       setFormData(defaultFormData)
       setShowForm(false)
