@@ -13,7 +13,10 @@ const dashboardNames: Record<string, string> = {
 }
 
 const roleLinks: Record<string, { label: string; href: string }[]> = {
-  owner: [{ label: "Audit Log", href: "/dashboard/owner/audit" }],
+  owner: [
+    { label: "Notifications", href: "/dashboard/owner/notifications" },
+    { label: "Audit Log", href: "/dashboard/owner/audit" },
+  ],
 }
 
 export default function DashboardNav() {

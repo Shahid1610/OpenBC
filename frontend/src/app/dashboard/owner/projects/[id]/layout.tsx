@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import Link from "next/link";
+import { Button } from "@/components/ui/button";
 
 const TABS = [
   { label: "Overview", href: "overview" },
@@ -59,6 +60,26 @@ export default async function ProjectLayout({
 
   return (
     <div className="space-y-6">
+      <Link href="/dashboard/owner" className="inline-flex">
+        <Button variant="ghost" size="sm" className="-ml-1 h-7 px-2 text-muted-foreground">
+          <svg
+            className="h-4 w-4"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            aria-hidden="true"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M10 19l-7-7m0 0l7-7m-7 7h18"
+            />
+          </svg>
+          Back to Projects
+        </Button>
+      </Link>
+
       <div>
         <h1 className="text-2xl font-bold">{project.name}</h1>
         {project.code && (
