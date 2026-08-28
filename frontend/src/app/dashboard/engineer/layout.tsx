@@ -83,9 +83,17 @@ export default function EngineerLayout({ children }: EngineerLayoutProps) {
         const resolved = savedProject || projectList[0]
         setCurrentProject(resolved)
         localStorage.setItem("currentProjectId", resolved.id)
+        // Dispatch so pages re-render with the resolved project immediately,
+        // even on fresh sign-in / initial mount (before pages' own effect runs).
+        window.dispatchEvent(
+          new CustomEvent("project-changed", { detail: { projectId: resolved.id } })
+        )
       } else {
         setCurrentProject(null)
         localStorage.removeItem("currentProjectId")
+        window.dispatchEvent(
+          new CustomEvent("project-changed", { detail: { projectId: null } })
+        )
       }
     }
     setLoading(false)

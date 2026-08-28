@@ -13,6 +13,7 @@ import {
   IconX,
   IconDownload,
   IconTrash,
+  IconCheck,
   IconFileText,
   IconFileSpreadsheet,
   IconFileCode,
@@ -27,6 +28,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { compressDocument, describeDocumentCompression } from "@/lib/utils/document-compression"
 import type { Tables } from "@/types/database"
 
 type Document = Tables<"documents">
@@ -38,6 +40,7 @@ export default function DocumentsPage() {
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [compressionInfo, setCompressionInfo] = useState<string | null>(null)
   const [category, setCategory] = useState<DocumentCategory>("other")
   const [showUpload, setShowUpload] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Document | null>(null)
@@ -96,13 +99,18 @@ export default function DocumentsPage() {
 
     setUploading(true)
 
-    const fileExt = selectedFile.name.split(".").pop()
+    // Compress the document before upload: image-based docs and PDFs are
+    // optimized in the browser (canvas / pdf-lib); Office files upload unchanged
+    // to avoid corrupting their formatting.
+    const uploadFile = await prepareDocumentForUpload(selectedFile)
+
+    const fileExt = uploadFile.name.split(".").pop()
     const fileName = `${projectId}/${Date.now()}.${fileExt}`
     const filePath = `documents/${fileName}`
 
     const { error: uploadError } = await supabaseBrowser.storage
       .from("project-documents")
-      .upload(filePath, selectedFile)
+      .upload(filePath, uploadFile)
 
     if (uploadError) {
       console.error("Upload error:", uploadError)
@@ -116,7 +124,7 @@ export default function DocumentsPage() {
       .insert({
         project_id: projectId,
         storage_path: filePath,
-        file_name: selectedFile.name,
+        file_name: uploadFile.name,
         category,
         uploaded_by: user.id,
         status: "draft",
@@ -133,11 +141,30 @@ export default function DocumentsPage() {
       setSignedUrls((prev) => ({ ...prev, [data.id]: url }))
       setDocuments((prev) => [data, ...prev])
       setSelectedFile(null)
+      setCompressionInfo(null)
       setCategory("other")
       setShowUpload(false)
     }
 
     setUploading(false)
+  }
+
+  /**
+   * Compresses the document client-side based on file type:
+   *  - Image files -> in-browser canvas compression (reused from photos).
+   *  - PDF files -> optimized with pdf-lib right in the browser.
+   *  - Office / other files -> uploaded unchanged (re-encoding Word/Excel
+   *    risks corruption), with an honest size badge.
+   */
+  async function prepareDocumentForUpload(file: File): Promise<File> {
+    const result = await compressDocument(file)
+    setCompressionInfo(describeDocumentCompression(result))
+    return result.file
+  }
+
+  async function handleFileChange(file: File) {
+    setSelectedFile(file)
+    setCompressionInfo("Preparing document...")
   }
 
   async function getDocumentUrl(storagePath: string): Promise<string> {
@@ -250,7 +277,7 @@ export default function DocumentsPage() {
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0]
-                  if (file) setSelectedFile(file)
+                  if (file) handleFileChange(file)
                 }}
               />
               <Button
@@ -276,6 +303,14 @@ export default function DocumentsPage() {
                 )}
               </Button>
             </div>
+
+            {/* Compression info */}
+            {compressionInfo && selectedFile && (
+              <div className="flex items-center gap-2 p-2 bg-green-50 dark:bg-green-900/20 rounded-lg">
+                <IconCheck className="h-4 w-4 text-green-600 shrink-0" />
+                <span className="text-xs text-muted-foreground">{compressionInfo}</span>
+              </div>
+            )}
 
             <div>
               <label className="text-sm font-medium mb-1 block">Category</label>

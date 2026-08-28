@@ -26,7 +26,7 @@ type Milestone = Tables<"milestones">
 type Phase = Tables<"phases">
 
 interface DashboardData {
-  todayTasks: Task[]
+  pendingTasks: Task[]
   overdueTasks: Task[]
   openIssues: Issue[]
   recentSiteUpdates: SiteUpdate[]
@@ -38,7 +38,7 @@ interface DashboardData {
 export default function EngineerDashboard() {
   const router = useRouter()
   const [data, setData] = useState<DashboardData>({
-    todayTasks: [],
+    pendingTasks: [],
     overdueTasks: [],
     openIssues: [],
     recentSiteUpdates: [],
@@ -110,17 +110,14 @@ export default function EngineerDashboard() {
       ])
 
     const allTasks = tasksResult.data || []
-    const todayTasks = allTasks.filter((t) => {
-      if (!t.due_date) return false
-      return t.due_date === today
-    })
+    const pendingTasks = allTasks
     const overdueTasks = allTasks.filter((t) => {
       if (!t.due_date) return false
       return t.due_date < today && t.status !== "completed"
     })
 
     setData({
-      todayTasks,
+      pendingTasks,
       overdueTasks,
       openIssues: issuesResult.data || [],
       recentSiteUpdates: updatesResult.data || [],
@@ -177,8 +174,8 @@ export default function EngineerDashboard() {
                 <IconCheckbox className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600 dark:text-blue-400" />
               </div>
               <div>
-                <p className="text-xl sm:text-2xl font-bold">{data.todayTasks.length}</p>
-                <p className="text-[10px] sm:text-xs text-muted-foreground">Today</p>
+                <p className="text-xl sm:text-2xl font-bold">{data.pendingTasks.length}</p>
+                <p className="text-[10px] sm:text-xs text-muted-foreground">Pending</p>
               </div>
             </div>
           </CardContent>
@@ -238,10 +235,10 @@ export default function EngineerDashboard() {
 
       {/* Main Content Grid - single column on mobile */}
       <div className="grid gap-4 sm:gap-6 lg:grid-cols-2">
-        {/* Today's Tasks */}
+        {/* Pending Tasks */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-sm sm:text-base">Today&apos;s Tasks</CardTitle>
+            <CardTitle className="text-sm sm:text-base">Pending Tasks</CardTitle>
             <Button
               variant="ghost"
               size="sm"
@@ -253,13 +250,13 @@ export default function EngineerDashboard() {
             </Button>
           </CardHeader>
           <CardContent className="p-3 sm:p-4">
-            {data.todayTasks.length === 0 ? (
+            {data.pendingTasks.length === 0 ? (
               <p className="text-xs sm:text-sm text-muted-foreground text-center py-4">
-                No tasks for today
+                No pending tasks
               </p>
             ) : (
               <div className="space-y-2">
-                {data.todayTasks.slice(0, 4).map((task) => (
+                {data.pendingTasks.slice(0, 4).map((task) => (
                   <div
                     key={task.id}
                     className="flex items-center gap-2 sm:gap-3 p-2 rounded-lg hover:bg-muted/50"

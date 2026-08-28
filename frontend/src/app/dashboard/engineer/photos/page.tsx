@@ -36,7 +36,6 @@ import {
 import {
   compressImage,
   formatFileSize,
-  isImageFile,
   type CompressionResult,
 } from "@/lib/utils/image-compression"
 import type { Tables } from "@/types/database"
@@ -62,8 +61,33 @@ export default function PhotosPage() {
   const [locationError, setLocationError] = useState<string | null>(null)
   const [locationLoading, setLocationLoading] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Media | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const cameraInputRef = useRef<HTMLInputElement>(null)
+  const [cameraPermissionState, setCameraPermissionState] = useState<
+    "unknown" | "granted" | "denied" | "prompt" | "unavailable"
+  >("unknown")
+  const [cameraRequesting, setCameraRequesting] = useState(false)
+  const [deviceHasCamera, setDeviceHasCamera] = useState<boolean | null>(null)
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null)
+  const [cameraError, setCameraError] = useState<string | null>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    detectCameraAvailability()
+  }, [])
+
+  async function detectCameraAvailability() {
+    try {
+      if (!navigator.mediaDevices?.enumerateDevices) {
+        setDeviceHasCamera(null)
+        return
+      }
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const hasVideoInput = devices.some((d) => d.kind === "videoinput")
+      setDeviceHasCamera(hasVideoInput)
+    } catch {
+      setDeviceHasCamera(null)
+    }
+  }
 
   useEffect(() => {
     fetchMedia()
@@ -112,6 +136,110 @@ export default function PhotosPage() {
     )
   }, [])
 
+  async function startCamera() {
+    setCameraRequesting(true)
+    setCameraError(null)
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraPermissionState("unavailable")
+      setCameraRequesting(false)
+      setCameraError("This device/browser does not support camera access.")
+      return
+    }
+
+    // Clear any previously denied state so a fresh attempt re-prompts.
+    setCameraPermissionState("prompt")
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1080 } },
+      })
+      setCameraStream(stream)
+      setCameraPermissionState("granted")
+      setCameraRequesting(false)
+
+      // Attach the stream to the hidden video element once it has loaded
+      // metadata, so the preview renders.
+      requestAnimationFrame(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream
+        }
+      })
+    } catch (err) {
+      const error = err as Error
+      const name = (error as unknown as { name?: string })?.name
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        setCameraPermissionState("denied")
+        setCameraError("Camera permission was denied. Enable it in browser settings to take photos.")
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        setCameraPermissionState("unavailable")
+        setCameraError("No camera found on this device.")
+      } else if (name === "NotReadableError") {
+        setCameraPermissionState("unavailable")
+        setCameraError("Camera is already in use by another application.")
+      } else {
+        setCameraPermissionState("denied")
+        setCameraError("Unable to access the camera. A live site photo is required, so please use a device with a working camera.")
+      }
+      setCameraRequesting(false)
+    }
+  }
+
+  // Stops the live camera stream (called on capture, cancel, or unmount).
+  const stopCamera = useCallback(() => {
+    setCameraStream((prevStream) => {
+      prevStream?.getTracks().forEach((track) => track.stop())
+      return null
+    })
+    if (videoRef.current) {
+      videoRef.current.srcObject = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => stopCamera()
+  }, [stopCamera])
+
+  /**
+   * Captures a still frame from the live video into a JPEG file, strictly
+   * camera-only — there is no file-picker path, so a local-folder image can
+   * never be uploaded.
+   */
+  async function capturePhoto() {
+    const video = videoRef.current
+    const canvas = canvasRef.current
+    if (!video || !canvas || cameraStream === null) return
+    if (video.readyState < 2) return
+
+    const width = video.videoWidth || 1920
+    const height = video.videoHeight || 1080
+    canvas.width = width
+    canvas.height = height
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return
+
+    ctx.drawImage(video, 0, 0, width, height)
+
+    const blob: Blob | null = await new Promise((resolve) => {
+      canvas.toBlob(resolve, "image/jpeg", 0.92)
+    })
+    if (!blob) {
+      setCameraError("Could not capture the image. Please try again.")
+      return
+    }
+
+    const capturedFile = new File(
+      [blob],
+      `site-photo-${Date.now()}.jpg`,
+      { type: "image/jpeg", lastModified: Date.now() }
+    )
+
+    // Stop the camera, then run the frame through the same preview + compression.
+    stopCamera()
+    setCameraError(null)
+    handleFileSelect(capturedFile)
+  }
+
   async function fetchMedia(projectIdOverride?: string) {
     const projectId = projectIdOverride || localStorage.getItem("currentProjectId")
     if (!projectId) {
@@ -139,11 +267,6 @@ export default function PhotosPage() {
   }
 
   async function handleFileSelect(file: File) {
-    if (!isImageFile(file)) {
-      alert("Please select an image file")
-      return
-    }
-
     setPreviewUrl(URL.createObjectURL(file))
 
     try {
@@ -158,11 +281,6 @@ export default function PhotosPage() {
       setCompressionResult(null)
       setPreviewUrl(null)
     }
-  }
-
-  function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (file) handleFileSelect(file)
   }
 
   async function handleUpload() {
@@ -222,12 +340,12 @@ export default function PhotosPage() {
   }
 
   function resetUploadForm() {
+    stopCamera()
+    setCameraError(null)
     setCompressionResult(null)
     setPreviewUrl(null)
     setCaption("")
     setShowUpload(false)
-    if (fileInputRef.current) fileInputRef.current.value = ""
-    if (cameraInputRef.current) cameraInputRef.current.value = ""
   }
 
   async function toggleVisibility(mediaItem: Media) {
@@ -300,6 +418,19 @@ export default function PhotosPage() {
         </Button>
       </div>
 
+      {/* Camera not available warning (e.g. desktop without webcam) */}
+      {deviceHasCamera === false && (
+        <div className="flex items-start gap-3 p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
+          <IconAlertTriangle className="h-5 w-5 text-yellow-600 dark:text-yellow-400 shrink-0 mt-0.5" />
+          <div className="text-xs sm:text-sm">
+            <p className="font-medium text-yellow-800 dark:text-yellow-300">No camera detected on this device</p>
+            <p className="text-yellow-700 dark:text-yellow-400 mt-1">
+              A live photo from the site is required. Please use a phone or tablet with a working camera to take site photos.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Upload Form */}
       {showUpload && (
         <Card>
@@ -310,44 +441,67 @@ export default function PhotosPage() {
             </Button>
           </CardHeader>
           <CardContent className="space-y-4">
-            {/* Hidden file inputs */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={handleFileChange}
-            />
-            <input
-              ref={cameraInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={handleFileChange}
-            />
+            {/* Hidden capture canvas — never shown */}
+            <canvas ref={canvasRef} className="hidden" />
 
-            {/* Upload buttons - mobile optimized */}
-            {!compressionResult && (
-              <div className="grid grid-cols-2 gap-3">
-                <Button
-                  variant="outline"
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="h-24 sm:h-32 flex-col gap-2 border-dashed"
-                >
-                  <IconCamera className="h-8 w-8 text-muted-foreground" />
-                  <span className="text-sm">Take Photo</span>
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-24 sm:h-32 flex-col gap-2 border-dashed"
-                >
-                  <IconPhoto className="h-8 w-8 text-muted-foreground" />
-                  <span className="text-sm">Choose from Gallery</span>
-                </Button>
+            {/* Live camera preview */}
+            {!compressionResult && cameraStream && (
+              <div className="relative rounded-lg overflow-hidden bg-black">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full max-h-80 object-contain"
+                />
+                <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-3 p-3 bg-gradient-to-t from-black/70 to-transparent">
+                  <Button
+                    onClick={capturePhoto}
+                    className="rounded-full h-14 w-14"
+                    aria-label="Capture photo"
+                  >
+                    <IconCamera className="h-6 w-6" />
+                  </Button>
+                </div>
               </div>
             )}
+
+            {/* Start camera / take photo */}
+            {!compressionResult && !cameraStream && (
+              <Button
+                onClick={startCamera}
+                disabled={cameraRequesting}
+                className="w-full h-24 sm:h-32 flex-col gap-2 border-dashed"
+                variant="outline"
+              >
+                <IconCamera className="h-8 w-8 text-muted-foreground" />
+                <span className="text-sm">
+                  {cameraRequesting ? "Starting Camera..." : "Take Photo"}
+                </span>
+              </Button>
+            )}
+
+            {/* Camera errors */}
+            {!compressionResult && cameraError && (
+              <p className="flex items-center gap-2 text-xs text-red-600 dark:text-red-400">
+                <IconAlertTriangle className="h-4 w-4 shrink-0" />
+                {cameraError}
+              </p>
+            )}
+            {!compressionResult && cameraPermissionState === "denied" && !cameraError && (
+              <p className="flex items-center gap-2 text-xs text-red-600 dark:text-red-400">
+                <IconAlertTriangle className="h-4 w-4 shrink-0" />
+                Camera permission is blocked. Enable it in browser settings to take photos.
+              </p>
+            )}
+            {!compressionResult &&
+              cameraPermissionState === "unavailable" &&
+              !cameraError && (
+                <p className="flex items-center gap-2 text-xs text-yellow-600 dark:text-yellow-400">
+                  <IconAlertTriangle className="h-4 w-4 shrink-0" />
+                  No camera available. A live site photo is required — use a phone or tablet with a working camera.
+                </p>
+              )}
 
             {/* Preview with compression info */}
             {compressionResult && previewUrl && (
@@ -513,11 +667,20 @@ export default function PhotosPage() {
                   <p className="text-xs sm:text-sm font-medium truncate mb-1">{item.caption}</p>
                 )}
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  {item.latitude && item.longitude && (
-                    <span className="flex items-center gap-1">
-                      <IconMapPin className="h-3 w-3" />
-                      <span className="hidden sm:inline">Geo-tagged</span>
-                      <span className="sm:hidden">GPS</span>
+                  {item.latitude && item.longitude ? (
+                    <span
+                      className="flex items-center gap-1"
+                      title={`Latitude: ${item.latitude.toFixed(6)}, Longitude: ${item.longitude.toFixed(6)}`}
+                    >
+                      <IconMapPin className="h-3 w-3 shrink-0" />
+                      <span className="tabular-nums">
+                        {item.latitude.toFixed(4)}, {item.longitude.toFixed(4)}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-1 text-muted-foreground/70">
+                      <IconMapPin className="h-3 w-3 shrink-0" />
+                      No GPS
                     </span>
                   )}
                   {item.captured_at && (
