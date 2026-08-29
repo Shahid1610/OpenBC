@@ -46,6 +46,10 @@ interface GeoLocation {
   accuracy: number
 }
 
+// Maximum allowed photo size (20 MB). Photos larger than this are blocked with
+// an alert — the site engineer must retake a smaller/lower-resolution photo.
+const MAX_PHOTO_SIZE_BYTES = 20 * 1024 * 1024
+
 export default function PhotosPage() {
   const [media, setMedia] = useState<Media[]>([])
   const [signedUrls, setSignedUrls] = useState<Record<string, string>>({})
@@ -232,6 +236,16 @@ export default function PhotosPage() {
       { type: "image/jpeg", lastModified: Date.now() }
     )
 
+    // Enforce the 20MB ceiling before processing/uploading.
+    if (capturedFile.size > MAX_PHOTO_SIZE_BYTES) {
+      stopCamera()
+      setCameraError(null)
+      alert(
+        `This photo is ${(capturedFile.size / (1024 * 1024)).toFixed(1)} MB, which exceeds the 20 MB limit. Please retake a smaller photo.`
+      )
+      return
+    }
+
     // Stop the camera, then run the frame through the same preview + compression.
     stopCamera()
     setCameraError(null)
@@ -283,6 +297,14 @@ export default function PhotosPage() {
 
   async function handleUpload() {
     if (!compressionResult) return
+
+    // Final safety net: the compressed photo must not exceed the 20MB ceiling.
+    if (compressionResult.file.size > MAX_PHOTO_SIZE_BYTES) {
+      alert(
+        `This photo is ${(compressionResult.file.size / (1024 * 1024)).toFixed(1)} MB, which exceeds the 20 MB limit. Please capture a smaller photo.`
+      )
+      return
+    }
 
     const projectId = localStorage.getItem("currentProjectId")
     if (!projectId) return
