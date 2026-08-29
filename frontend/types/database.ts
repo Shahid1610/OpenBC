@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.17"
+    PostgrestVersion: "14.5"
   }
   public: {
     Tables: {
@@ -887,6 +887,78 @@ export type Database = {
           },
         ]
       }
+      organization_payments: {
+        Row: {
+          amount: number
+          billing_period_end: string
+          billing_period_start: string
+          created_at: string
+          due_date: string
+          grace_until: string
+          id: string
+          organization_id: string
+          paid_at: string | null
+          payment_proof_url: string | null
+          payment_reference: string | null
+          rejection_reason: string | null
+          status: string
+          updated_at: string
+          verified_at: string | null
+          verified_by: string | null
+        }
+        Insert: {
+          amount?: number
+          billing_period_end: string
+          billing_period_start: string
+          created_at?: string
+          due_date: string
+          grace_until: string
+          id?: string
+          organization_id: string
+          paid_at?: string | null
+          payment_proof_url?: string | null
+          payment_reference?: string | null
+          rejection_reason?: string | null
+          status?: string
+          updated_at?: string
+          verified_at?: string | null
+          verified_by?: string | null
+        }
+        Update: {
+          amount?: number
+          billing_period_end?: string
+          billing_period_start?: string
+          created_at?: string
+          due_date?: string
+          grace_until?: string
+          id?: string
+          organization_id?: string
+          paid_at?: string | null
+          payment_proof_url?: string | null
+          payment_reference?: string | null
+          rejection_reason?: string | null
+          status?: string
+          updated_at?: string
+          verified_at?: string | null
+          verified_by?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "organization_payments_organization_id_fkey"
+            columns: ["organization_id"]
+            isOneToOne: false
+            referencedRelation: "organizations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "organization_payments_verified_by_fkey"
+            columns: ["verified_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       organizations: {
         Row: {
           branding: Json
@@ -1380,9 +1452,25 @@ export type Database = {
         Args: { p_project_id: string }
         Returns: number
       }
+      can_read_profile: { Args: { target_user_id: string }; Returns: boolean }
       client_has_project_access: {
         Args: { p_project_id: string }
         Returns: boolean
+      }
+      create_project: {
+        Args: {
+          p_address?: string
+          p_code: string
+          p_description?: string
+          p_name: string
+          p_start_date?: string
+          p_target_completion_date?: string
+        }
+        Returns: Json
+      }
+      generate_client_access_token: {
+        Args: { p_expiry_days?: number; p_project_client_id: string }
+        Returns: string
       }
       has_staff_project_access: {
         Args: { p_project_id: string }
@@ -1393,6 +1481,7 @@ export type Database = {
       is_project_engineer: { Args: { p_project_id: string }; Returns: boolean }
       is_project_owner: { Args: { p_project_id: string }; Returns: boolean }
       is_super_admin: { Args: never; Returns: boolean }
+      process_subscription_payments: { Args: never; Returns: undefined }
       redeem_client_token: {
         Args: { p_token: string }
         Returns: {
@@ -1400,6 +1489,26 @@ export type Database = {
           expires_at: string
           project_id: string
         }[]
+      }
+      revoke_client_access_token: {
+        Args: { p_token_id: string }
+        Returns: undefined
+      }
+      submit_organization_payment: {
+        Args: {
+          p_payment_id: string
+          p_proof_url?: string
+          p_reference: string
+        }
+        Returns: undefined
+      }
+      super_admin_reject_payment: {
+        Args: { p_payment_id: string; p_reason?: string }
+        Returns: undefined
+      }
+      super_admin_verify_payment: {
+        Args: { p_payment_id: string }
+        Returns: undefined
       }
       toggle_project_visibility: {
         Args: { p_category: string; p_new_value: boolean; p_project_id: string }
