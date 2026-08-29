@@ -15,6 +15,7 @@ const dashboardNames: Record<string, string> = {
 const roleLinks: Record<string, { label: string; href: string }[]> = {
   owner: [
     { label: "Notifications", href: "/dashboard/owner/notifications" },
+    { label: "Clients", href: "/dashboard/owner/clients" },
     { label: "Audit Log", href: "/dashboard/owner/audit" },
   ],
 }
