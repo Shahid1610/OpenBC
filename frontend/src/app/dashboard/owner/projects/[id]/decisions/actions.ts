@@ -1,10 +1,6 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
-import { VALID_TRANSITIONS } from "./constants";
-import type { DecisionStatus } from "./constants";
-
-const VALID_DECISION_STATUSES = ["draft", "sent_to_client", "responded", "closed"] as const;
 
 async function assertProjectOwner(projectId: string) {
   const supabase = await createClient();
@@ -146,7 +142,7 @@ export async function updateDecision(
   const { supabase, error: authError } = await assertProjectOwner(projectId);
   if (authError) return { success: false, error: authError };
 
-  const { decision, error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
+  const { error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
   if (decisionError) return { success: false, error: decisionError };
 
   if (updates.title !== undefined) {
@@ -261,7 +257,7 @@ export async function addDecisionOption(
   const { supabase, error: authError } = await assertProjectOwner(projectId);
   if (authError) return { success: false, error: authError };
 
-  const { decision, error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
+  const { error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
   if (decisionError) return { success: false, error: decisionError };
 
   if (!option.label || option.label.trim().length === 0) {
@@ -307,7 +303,7 @@ export async function updateDecisionOption(
   const { supabase, error: authError } = await assertProjectOwner(projectId);
   if (authError) return { success: false, error: authError };
 
-  const { decision, error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
+  const { error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
   if (decisionError) return { success: false, error: decisionError };
 
   const { data: option } = await supabase
@@ -349,7 +345,7 @@ export async function removeDecisionOption(
   const { supabase, error: authError } = await assertProjectOwner(projectId);
   if (authError) return { success: false, error: authError };
 
-  const { decision, error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
+  const { error: decisionError } = await assertDraftDecision(supabase, decisionId, projectId);
   if (decisionError) return { success: false, error: decisionError };
 
   const { data: option } = await supabase

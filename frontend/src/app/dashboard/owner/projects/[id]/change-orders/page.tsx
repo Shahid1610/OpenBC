@@ -1,5 +1,4 @@
 import { createClient } from "@/lib/supabase/server";
-import { notFound } from "next/navigation";
 import { ChangeOrderList } from "./change-order-list";
 
 interface ChangeOrderRow {

@@ -23,12 +23,9 @@ interface DocumentDetailDialogProps {
 
 export function DocumentDetailDialog({
   document,
-  projectId,
   onClose,
   onDeleteRequest,
-  onPublishRequest,
 }: DocumentDetailDialogProps) {
-  const isDraft = document.status === "draft";
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="fixed inset-0 bg-black/50" onClick={onClose} />

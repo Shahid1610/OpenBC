@@ -4,7 +4,6 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createTask } from "./actions";
-import type { TaskStatus } from "./constants";
 import { PRIORITY_LABELS } from "./constants";
 
 interface PhaseRow {
