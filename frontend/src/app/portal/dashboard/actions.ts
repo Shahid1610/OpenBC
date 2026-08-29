@@ -151,3 +151,95 @@ export async function submitDecisionResponse(
     success: true,
   };
 }
+
+interface SubmitChangeOrderResponseInput {
+  changeOrderId: string;
+  response: "approved" | "rejected";
+  responseNotes: string | null;
+}
+
+export async function submitChangeOrderResponse(
+  input: SubmitChangeOrderResponseInput,
+) {
+  const changeOrderId = input.changeOrderId?.trim();
+  const responseNotes = input.responseNotes?.trim() || null;
+
+  if (!changeOrderId) {
+    return {
+      success: false,
+      error: "Change order ID is required.",
+    };
+  }
+
+  if (input.response !== "approved" && input.response !== "rejected") {
+    return {
+      success: false,
+      error: "Response must be approved or rejected.",
+    };
+  }
+
+  const clientSession = await getClientSession();
+  const supabase = await createClient();
+
+  // ------------------------------------------------------------
+  // Verify the change order is with the client (pending response)
+  // and belongs to the client's project.
+  // ------------------------------------------------------------
+
+  const { data: changeOrder, error: changeOrderError } = await supabase
+    .from("change_orders")
+    .select("id, project_id, status")
+    .eq("id", changeOrderId)
+    .eq("project_id", clientSession.project_id)
+    .eq("status", "pending_client")
+    .maybeSingle();
+
+  if (changeOrderError) {
+    console.error("Change order validation failed:", changeOrderError);
+
+    return {
+      success: false,
+      error: "Unable to verify the change order.",
+    };
+  }
+
+  if (!changeOrder) {
+    return {
+      success: false,
+      error: "This change order is not available for a response.",
+    };
+  }
+
+  // ------------------------------------------------------------
+  // Submit response.
+  //
+  // The existing RLS policy also verifies:
+  // - this client can access the project
+  // - the change order is currently status = 'pending_client'
+  // ------------------------------------------------------------
+
+  const { error: updateError } = await supabase
+    .from("change_orders")
+    .update({
+      status: input.response,
+      client_response: input.response,
+      response_notes: responseNotes,
+      responded_at: new Date().toISOString(),
+    })
+    .eq("id", changeOrderId)
+    .eq("project_id", clientSession.project_id)
+    .eq("status", "pending_client");
+
+  if (updateError) {
+    console.error("Change order response submission failed:", updateError);
+
+    return {
+      success: false,
+      error: "Unable to submit your response.",
+    };
+  }
+
+  return {
+    success: true,
+  };
+}
