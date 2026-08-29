@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import {
   TASK_STATUSES,
   STATUS_LABELS,
-  STATUS_COLORS,
   PRIORITY_LABELS,
   PRIORITY_COLORS,
   isOverdue,
@@ -64,7 +63,7 @@ export function TaskList({
 }: TaskListProps) {
   const [tasks, setTasks] = useState(initialTasks);
   const [filter, setFilter] = useState<string>("all");
-  const [isPending, startTransition] = useTransition();
+  const [isPending] = useTransition();
   const [createOpen, setCreateOpen] = useState(false);
 
   const filteredTasks =

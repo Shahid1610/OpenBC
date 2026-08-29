@@ -3,7 +3,6 @@
 import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { AuditLogEntry } from "./actions";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
 function summarizeChange(entry: AuditLogEntry): string {

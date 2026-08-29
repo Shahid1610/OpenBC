@@ -1,5 +1,4 @@
 import { createClient } from "@/lib/supabase/server";
-import { notFound } from "next/navigation";
 import { SiteUpdateList } from "./site-update-list";
 
 interface SiteUpdateRow {

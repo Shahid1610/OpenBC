@@ -1,22 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
-import { notFound } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
-
-interface PhaseWithMilestones {
-  id: string;
-  name: string;
-  sequence: number;
-  milestones: {
-    id: string;
-    name: string;
-    status: string;
-    progress: number;
-    weight: number;
-    sequence: number;
-  }[];
-}
 
 function statusColor(status: string) {
   switch (status) {

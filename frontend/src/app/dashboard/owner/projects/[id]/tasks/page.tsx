@@ -1,5 +1,4 @@
 import { createClient } from "@/lib/supabase/server";
-import { notFound } from "next/navigation";
 import { TaskList } from "./task-list";
 
 interface TaskRow {
