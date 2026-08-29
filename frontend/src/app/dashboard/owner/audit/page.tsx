@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { getAuditLogs, getOrgProjects } from "./actions";
 import { AuditLogList } from "./audit-log-list";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
+import BackToDashboard from "@/components/shared/back-to-dashboard";
 
 export default async function AuditLogPage({
   searchParams,
@@ -19,6 +20,7 @@ export default async function AuditLogPage({
 
   return (
     <div className="space-y-6">
+      <BackToDashboard />
       <Card>
         <CardHeader>
           <CardTitle>Audit Log</CardTitle>

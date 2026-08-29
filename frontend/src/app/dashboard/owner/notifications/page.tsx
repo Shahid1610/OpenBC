@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { NotificationList } from "./notification-list";
+import BackToDashboard from "@/components/shared/back-to-dashboard";
 
 interface NotificationRow {
   id: string;
@@ -75,9 +76,12 @@ export default async function NotificationsPage() {
   }
 
   return (
-    <NotificationList
-      initialNotifications={notifications}
-      projectNames={projectNames}
-    />
+    <div className="space-y-4">
+      <BackToDashboard />
+      <NotificationList
+        initialNotifications={notifications}
+        projectNames={projectNames}
+      />
+    </div>
   );
 }

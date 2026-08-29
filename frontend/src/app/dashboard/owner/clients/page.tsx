@@ -1,6 +1,7 @@
 import { redirect, notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { ClientsList } from "./clients-list";
+import BackToDashboard from "@/components/shared/back-to-dashboard";
 
 interface ProjectLink {
   id: string;
@@ -178,9 +179,12 @@ export default async function OwnerClientsPage() {
   }));
 
   return (
-    <ClientsList
-      initialClients={clientSummary}
-      orgProjects={orgProjects}
-    />
+    <div className="space-y-6">
+      <BackToDashboard />
+      <ClientsList
+        initialClients={clientSummary}
+        orgProjects={orgProjects}
+      />
+    </div>
   );
 }
