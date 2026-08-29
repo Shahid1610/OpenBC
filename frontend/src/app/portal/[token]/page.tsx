@@ -21,13 +21,13 @@ export default function TokenRedemptionPage() {
         console.log("Token from URL:", JSON.stringify(token));
 
         // 1. Check for an existing Auth user.
-        // `user` is reassigned below (anonymous auth), so the destructuring must
-        // stay `let`; `userError` is read-only but part of the same pattern.
-        // eslint-disable-next-line prefer-const
-        let {
-          data: { user },
+        // `user` is reassigned below (anonymous auth), so it is declared as
+        // `let` separately from the const-only auth result fields.
+        const {
+          data: { user: initialUser },
           error: userError,
         } = await supabaseBrowser.auth.getUser();
+        let user = initialUser;
 
         if (userError) {
           console.error("Get user error:", userError);
