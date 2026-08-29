@@ -17,6 +17,7 @@ const roleLinks: Record<string, { label: string; href: string }[]> = {
     { label: "Notifications", href: "/dashboard/owner/notifications" },
     { label: "Clients", href: "/dashboard/owner/clients" },
     { label: "Audit Log", href: "/dashboard/owner/audit" },
+    { label: "Settings", href: "/dashboard/owner/settings" },
   ],
 }
 
