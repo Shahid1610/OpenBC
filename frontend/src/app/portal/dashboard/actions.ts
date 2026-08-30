@@ -121,22 +121,21 @@ export async function submitDecisionResponse(
   }
 
   // ------------------------------------------------------------
-  // Submit response.
+  // Submit response through the respond_to_decision RPC.
   //
-  // The existing RLS policy also verifies:
-  // - this client owns the client_id
-  // - the decision belongs to a project the client can access
+  // The RPC (SECURITY DEFINER) verifies:
+  // - the decision exists and status is sent_to_client/responded
+  // - this user has an active client session on the decision's project
+  // - the client has not already responded to this decision
+  // - the selected option (if any) belongs to this exact decision
+  // responded_at is set server-side (now()), not client-supplied.
   // ------------------------------------------------------------
 
-  const { error: insertError } = await supabase
-    .from("decision_responses")
-    .insert({
-      decision_id: decisionId,
-      selected_option_id: selectedOptionId,
-      responded_by_client_id: clientSession.client_id,
-      response_notes: responseNotes,
-      responded_at: new Date().toISOString(),
-    });
+  const { error: insertError } = await supabase.rpc("respond_to_decision", {
+    p_decision_id: decisionId,
+    p_selected_option_id: selectedOptionId,
+    p_notes: responseNotes,
+  });
 
   if (insertError) {
     console.error("Decision response submission failed:", insertError);
@@ -218,17 +217,14 @@ export async function submitChangeOrderResponse(
   // - the change order is currently status = 'pending_client'
   // ------------------------------------------------------------
 
-  const { error: updateError } = await supabase
-    .from("change_orders")
-    .update({
-      status: input.response,
-      client_response: input.response,
-      response_notes: responseNotes,
-      responded_at: new Date().toISOString(),
-    })
-    .eq("id", changeOrderId)
-    .eq("project_id", clientSession.project_id)
-    .eq("status", "pending_client");
+  const { error: updateError } = await supabase.rpc(
+    "respond_to_change_order",
+    {
+      p_change_order_id: changeOrderId,
+      p_response: input.response,
+      p_notes: responseNotes,
+    },
+  );
 
   if (updateError) {
     console.error("Change order response submission failed:", updateError);
