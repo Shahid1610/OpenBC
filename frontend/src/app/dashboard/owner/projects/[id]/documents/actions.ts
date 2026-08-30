@@ -1,8 +1,10 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import type { DocumentItem } from "./document-list";
 
 const DOCUMENTS_BUCKET = "project-documents";
+const SIGNED_URL_EXPIRY = 3600;
 
 async function assertProjectOwner(projectId: string) {
   const supabase = await createClient();
@@ -43,6 +45,67 @@ async function assertProjectOwner(projectId: string) {
   }
 
   return { supabase, user, error: null };
+}
+
+export async function uploadDocument(
+  projectId: string,
+  file: File,
+  category: string
+): Promise<{ success: boolean; error?: string; document?: DocumentItem }> {
+  const { supabase, user, error: authError } = await assertProjectOwner(projectId);
+  if (authError) return { success: false, error: authError };
+  if (!user) return { success: false, error: "Not authenticated" };
+
+  if (!file || file.size === 0) {
+    return { success: false, error: "No file provided" };
+  }
+
+  const fileExt = file.name.split(".").pop() ?? "bin";
+  const fileName = `${projectId}/${Date.now()}.${fileExt}`;
+  const filePath = `documents/${fileName}`;
+
+  const { error: uploadError } = await supabase.storage
+    .from(DOCUMENTS_BUCKET)
+    .upload(filePath, file, {
+      contentType: file.type || "application/octet-stream",
+      upsert: false,
+    });
+
+  if (uploadError) {
+    return { success: false, error: `Storage upload failed: ${uploadError.message}` };
+  }
+
+  const { data, error: insertError } = await supabase
+    .from("documents")
+    .insert({
+      project_id: projectId,
+      storage_path: filePath,
+      file_name: file.name,
+      category,
+      uploaded_by: user.id,
+      status: "draft",
+      version: 1,
+    })
+    .select()
+    .single();
+
+  if (insertError) {
+    return { success: false, error: `Failed to save document: ${insertError.message}` };
+  }
+
+  const { data: signed } = await supabase.storage
+    .from(DOCUMENTS_BUCKET)
+    .createSignedUrl(filePath, SIGNED_URL_EXPIRY);
+
+  return {
+    success: true,
+    document: {
+      ...(data as DocumentItem),
+      uploader_name: null,
+      publisher_name: null,
+      signed_url: signed?.signedUrl ?? null,
+    },
+  };
 }
 
 export async function deleteDocument(

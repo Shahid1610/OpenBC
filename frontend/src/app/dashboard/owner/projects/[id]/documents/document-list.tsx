@@ -16,6 +16,7 @@ import {
 import { DocumentDetailDialog } from "./document-detail-dialog";
 import { DeleteDocumentDialog } from "./delete-document-dialog";
 import { PublishDocumentDialog } from "./publish-document-dialog";
+import { DocumentUploadDialog } from "./document-upload-dialog";
 
 export interface DocumentItem {
   id: string;
@@ -52,6 +53,7 @@ export function DocumentList({
   const [detail, setDetail] = useState<DocumentItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentItem | null>(null);
   const [publishTarget, setPublishTarget] = useState<DocumentItem | null>(null);
+  const [showUpload, setShowUpload] = useState(false);
 
   const filtered = documents.filter(
     (d) =>
@@ -89,6 +91,11 @@ export function DocumentList({
     setPublishTarget(null);
   }
 
+  function handleUploaded(document: DocumentItem) {
+    setDocuments((list) => [document, ...list]);
+    setDetail(null);
+  }
+
   const categoryFilterLabel =
     categoryFilter === "all"
       ? "documents"
@@ -96,6 +103,27 @@ export function DocumentList({
 
   return (
     <div className="space-y-4">
+      {/* Header row */}
+      <div className="flex items-center justify-between">
+        <h2 className="text-xl font-bold">Documents</h2>
+        <Button onClick={() => setShowUpload(true)}>
+          <svg
+            className="h-4 w-4 mr-2"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={2}
+              d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
+            />
+          </svg>
+          Upload Document
+        </Button>
+      </div>
+
       {/* Category filter */}
       <div className="flex items-center gap-2 overflow-x-auto">
         <button
@@ -280,6 +308,15 @@ export function DocumentList({
           projectId={projectId}
           onCancel={() => setPublishTarget(null)}
           onPublished={handlePublished}
+        />
+      )}
+
+      {/* Upload dialog */}
+      {showUpload && (
+        <DocumentUploadDialog
+          projectId={projectId}
+          onUploaded={handleUploaded}
+          onClose={() => setShowUpload(false)}
         />
       )}
     </div>
