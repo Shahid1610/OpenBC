@@ -160,16 +160,20 @@ export async function generateMagicLink(
   }
 
   // Verify the project_client belongs to an org-owned project BEFORE calling the RPC.
+  // `projects` is a to-one FK embed -> a single object, not an array.
   const { data: link } = await supabase
     .from("project_clients")
     .select("id, projects!project_clients_project_id_fkey(organization_id)")
     .eq("id", projectClientId)
     .single();
 
-  const linkOrg = (link?.projects as unknown as
-    | { organization_id: string }[]
-    | null)?.[0]?.organization_id;
-  if (!link || !linkOrg || linkOrg !== organizationId) {
+  if (!link) {
+    return { success: false, error: "Project client link not found or access denied" };
+  }
+  const linkOrg = (link.projects as unknown as
+    | { organization_id: string }
+    | null)?.organization_id;
+  if (!linkOrg || linkOrg !== organizationId) {
     return { success: false, error: "Project client link not found or access denied" };
   }
 

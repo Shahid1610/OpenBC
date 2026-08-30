@@ -36,6 +36,40 @@ function formatTimestamp(iso: string) {
   });
 }
 
+interface FieldChange {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+function changedFields(entry: AuditLogEntry): FieldChange[] {
+  const before = entry.before_data ?? {};
+  const after = entry.after_data ?? {};
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  const changes: FieldChange[] = [];
+  for (const key of keys) {
+    const b = before[key];
+    const a = after[key];
+    if (JSON.stringify(b) !== JSON.stringify(a)) {
+      changes.push({ field: key, before: b, after: a });
+    }
+  }
+  return changes;
+}
+
+function formatField(field: string): string {
+  return field
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function formatValue(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "boolean") return value ? "ON" : "OFF";
+  if (typeof value === "string") return value.replace(/_/g, " ");
+  return JSON.stringify(value);
+}
+
 interface AuditLogListProps {
   entries: AuditLogEntry[];
   total: number;
@@ -140,26 +174,25 @@ export function AuditLogList({
                 </Button>
               </div>
 
-              {/* Expandable raw JSON */}
+              {/* Expandable human-readable detail */}
               {expandedId === entry.id && (
-                <div className="mt-2 rounded-md bg-muted p-3 text-xs font-mono overflow-auto max-h-64 space-y-2">
-                  {entry.before_data && (
-                    <div>
-                      <p className="text-muted-foreground mb-1 font-sans text-xs font-medium">Before</p>
-                      <pre className="whitespace-pre-wrap">{JSON.stringify(entry.before_data, null, 2)}</pre>
-                    </div>
-                  )}
-                  {entry.after_data && (
-                    <div>
-                      <p className="text-muted-foreground mb-1 font-sans text-xs font-medium">After</p>
-                      <pre className="whitespace-pre-wrap">{JSON.stringify(entry.after_data, null, 2)}</pre>
-                    </div>
-                  )}
-                  {entry.metadata && Object.keys(entry.metadata).length > 0 && (
-                    <div>
-                      <p className="text-muted-foreground mb-1 font-sans text-xs font-medium">Metadata</p>
-                      <pre className="whitespace-pre-wrap">{JSON.stringify(entry.metadata, null, 2)}</pre>
-                    </div>
+                <div className="mt-2 space-y-1 rounded-md bg-muted px-3 py-2 font-sans text-sm">
+                  {changedFields(entry).length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No field changes recorded.
+                    </p>
+                  ) : (
+                    changedFields(entry).map(({ field, before, after }) => (
+                      <div key={field} className="space-y-0.5">
+                        <p className="font-medium">{formatField(field)}</p>
+                        <p className="text-muted-foreground">
+                          Before: {formatValue(before) ?? "—"}
+                        </p>
+                        <p className="text-muted-foreground">
+                          After: {formatValue(after) ?? "—"}
+                        </p>
+                      </div>
+                    ))
                   )}
                 </div>
               )}

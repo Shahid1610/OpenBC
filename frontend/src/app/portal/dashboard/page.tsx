@@ -5,7 +5,9 @@ import { getClientMedia } from "@/lib/portal/media";
 import { getClientSiteUpdates } from "@/lib/portal/site-updates";
 import { getClientIssues } from "@/lib/portal/issues";
 import { getClientDecisions } from "@/lib/portal/decisions";
+import { getClientChangeOrders } from "@/lib/portal/change-orders";
 import DecisionResponseForm from "./decision-response-form";
+import ChangeOrderResponseForm from "./change-order-response-form";
 import ClientPortalAnimations from "./client-portal-animations";
 
 export default async function ClientPortalDashboard() {
@@ -28,7 +30,8 @@ export default async function ClientPortalDashboard() {
         photos,
         documents,
         issues,
-        decisions
+        decisions,
+        change_orders
       `,
     )
     .eq("project_id", projectId)
@@ -49,6 +52,7 @@ export default async function ClientPortalDashboard() {
   const showDocuments = visibility?.documents ?? true;
   const showIssues = visibility?.issues ?? true;
   const showDecisions = visibility?.decisions ?? true;
+  const showChangeOrders = visibility?.change_orders ?? true;
 
   // ------------------------------------------------------------
   // Project
@@ -71,17 +75,20 @@ export default async function ClientPortalDashboard() {
   // Data
   // ------------------------------------------------------------
 
-  const [documents, media, siteUpdates, issues, decisions] = await Promise.all([
-    showDocuments ? getClientDocuments(projectId) : Promise.resolve([]),
+  const [documents, media, siteUpdates, issues, decisions, changeOrders] =
+    await Promise.all([
+      showDocuments ? getClientDocuments(projectId) : Promise.resolve([]),
 
-    showPhotos ? getClientMedia(projectId) : Promise.resolve([]),
+      showPhotos ? getClientMedia(projectId) : Promise.resolve([]),
 
-    showSiteUpdates ? getClientSiteUpdates(projectId) : Promise.resolve([]),
+      showSiteUpdates ? getClientSiteUpdates(projectId) : Promise.resolve([]),
 
-    showIssues ? getClientIssues(projectId) : Promise.resolve([]),
+      showIssues ? getClientIssues(projectId) : Promise.resolve([]),
 
-    showDecisions ? getClientDecisions(projectId) : Promise.resolve([]),
-  ]);
+      showDecisions ? getClientDecisions(projectId) : Promise.resolve([]),
+
+      showChangeOrders ? getClientChangeOrders(projectId) : Promise.resolve([]),
+    ]);
 
   // ------------------------------------------------------------
   // Milestones
@@ -765,6 +772,141 @@ export default async function ClientPortalDashboard() {
                 ) : (
                   <p className="text-sm text-muted-foreground">
                     No decisions are currently available.
+                  </p>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* ====================================================
+              CHANGE ORDERS
+          ===================================================== */}
+
+          {showChangeOrders && (
+            <section
+              data-animate
+              className="portal-card rounded-3xl border bg-white/80 p-6 shadow-lg backdrop-blur-xl sm:p-8 dark:bg-zinc-950/80"
+            >
+              <div className="mb-7">
+                <div className="mb-3 inline-flex rounded-xl bg-orange-500/10 px-3 py-2 text-orange-600 dark:text-orange-400">
+                  ◈
+                </div>
+
+                <h2 className="text-2xl font-bold">Change Orders</h2>
+
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Review requested changes and submit your response.
+                </p>
+              </div>
+
+              <div className="space-y-6">
+                {changeOrders.length > 0 ? (
+                  changeOrders.map((changeOrder) => {
+                    const actionable = changeOrder.status === "pending_client";
+                    const responded = !!changeOrder.client_response;
+
+                    return (
+                      <article
+                        key={changeOrder.id}
+                        className="rounded-2xl border p-5 transition-all duration-300 hover:shadow-lg"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div>
+                            <h3 className="text-lg font-bold">
+                              {changeOrder.title}
+                            </h3>
+
+                            {changeOrder.description && (
+                              <p className="mt-2 text-sm text-muted-foreground">
+                                {changeOrder.description}
+                              </p>
+                            )}
+                          </div>
+
+                          <span
+                            className={`w-fit rounded-full px-3 py-1 text-xs font-bold ${
+                              changeOrder.status === "approved"
+                                ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                : changeOrder.status === "rejected"
+                                  ? "bg-red-500/10 text-red-600 dark:text-red-400"
+                                  : "bg-blue-500/10 text-blue-600 dark:text-blue-400"
+                            }`}
+                          >
+                            {changeOrder.status}
+                          </span>
+                        </div>
+
+                        {(changeOrder.cost_impact !== null ||
+                          changeOrder.schedule_impact_days !== null) && (
+                          <div className="mt-4 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                            {changeOrder.cost_impact !== null && (
+                              <span className="rounded-full border px-2.5 py-1">
+                                Cost impact:{" "}
+                                {new Intl.NumberFormat("en-US", {
+                                  style: "currency",
+                                  currency: "USD",
+                                  maximumFractionDigits: 0,
+                                }).format(changeOrder.cost_impact)}
+                              </span>
+                            )}
+
+                            {changeOrder.schedule_impact_days !== null && (
+                              <span className="rounded-full border px-2.5 py-1">
+                                Schedule:{" "}
+                                {changeOrder.schedule_impact_days} day
+                                {Math.abs(changeOrder.schedule_impact_days) !== 1
+                                  ? "s"
+                                  : ""}
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {responded && (
+                          <div className="mt-5 rounded-2xl bg-emerald-500/10 p-5">
+                            <h4 className="font-bold text-emerald-700 dark:text-emerald-400">
+                              Your Response
+                            </h4>
+
+                            <p className="mt-2 text-sm">
+                              You {changeOrder.client_response} this change
+                              order.
+                            </p>
+
+                            {changeOrder.response_notes && (
+                              <div className="mt-3">
+                                <p className="text-sm font-semibold">Notes</p>
+
+                                <p className="mt-1 text-sm text-muted-foreground">
+                                  {changeOrder.response_notes}
+                                </p>
+                              </div>
+                            )}
+
+                            {changeOrder.responded_at && (
+                              <p className="mt-3 text-xs text-muted-foreground">
+                                Responded:{" "}
+                                {new Date(
+                                  changeOrder.responded_at,
+                                ).toLocaleString()}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {actionable && !responded && (
+                          <div className="mt-5">
+                            <ChangeOrderResponseForm
+                              changeOrderId={changeOrder.id}
+                            />
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    No change orders are currently available.
                   </p>
                 )}
               </div>
