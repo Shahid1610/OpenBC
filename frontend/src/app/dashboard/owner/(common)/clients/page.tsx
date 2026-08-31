@@ -1,6 +1,7 @@
 import { redirect, notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { ClientsList } from "./clients-list";
+import BackToDashboard from "@/components/shared/back-to-dashboard";
 
 interface ProjectLink {
   id: string;
@@ -75,6 +76,8 @@ export default async function OwnerClientsPage() {
   const clientIds = clients.map((c) => c.id);
 
   // Linked projects for these clients.
+  // NOTE: `projects` is a to-one FK embed, so PostgREST returns a single object
+  // (not an array). Access it directly with `.name`, matching the team page pattern.
   const linkRows: {
     id: string;
     client_id: string;
@@ -91,19 +94,19 @@ export default async function OwnerClientsPage() {
       )
       .in("client_id", clientIds);
 
-    for (const row of (data ?? []) as {
+    for (const row of (data ?? []) as unknown as {
       id: string;
       client_id: string;
       project_id: string;
       access_status: "active" | "revoked";
-      projects: { id: string; name: string }[] | null;
+      projects: { id: string; name: string } | null;
     }[]) {
       linkRows.push({
         id: row.id,
         client_id: row.client_id,
         project_id: row.project_id,
         access_status: row.access_status,
-        project_name: row.projects?.[0]?.name ?? "Unknown project",
+        project_name: row.projects?.name ?? "Unknown project",
       });
     }
   }
@@ -176,9 +179,12 @@ export default async function OwnerClientsPage() {
   }));
 
   return (
-    <ClientsList
-      initialClients={clientSummary}
-      orgProjects={orgProjects}
-    />
+    <div className="space-y-6">
+      <BackToDashboard />
+      <ClientsList
+        initialClients={clientSummary}
+        orgProjects={orgProjects}
+      />
+    </div>
   );
 }
