@@ -28,8 +28,8 @@ export default function DashboardNav() {
   const title = dashboardNames[role] || "Dashboard"
   const links = roleLinks[role] || []
 
-  // Engineer layout has its own headers, skip this nav
-  if (role === "engineer") return null
+  // Engineer and owner layouts have their own headers/sidebars, skip this nav
+  if (role === "engineer" || role === "owner") return null
 
   async function handleSignOut() {
     await supabaseBrowser.auth.signOut()
