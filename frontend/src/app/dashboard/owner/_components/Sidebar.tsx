@@ -4,6 +4,7 @@ import { useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
+import { type EnabledModule } from "@/lib/server/modules/registry";
 import {
   type Icon as TablerIcon,
   IconLayoutDashboard,
@@ -40,12 +41,6 @@ interface CommonLink {
   icon: TablerIcon;
 }
 
-interface FeatureLink {
-  label: string;
-  slug: string;
-  icon: TablerIcon;
-}
-
 const commonLinks: CommonLink[] = [
   { label: "Projects", href: "/dashboard/owner/projects", icon: IconLayoutDashboard },
   { label: "Clients", href: "/dashboard/owner/clients", icon: IconUsers },
@@ -57,31 +52,62 @@ const commonLinks: CommonLink[] = [
   { label: "Equipment", href: "/dashboard/owner/equipment", icon: IconTool },
 ];
 
-// These live under /dashboard/owner/projects/<projectId>/client-module/<slug>
-const clientModuleLinks: FeatureLink[] = [
-  { label: "Tasks", slug: "tasks", icon: IconCheckbox },
-  { label: "Issues", slug: "issues", icon: IconAlertTriangle },
-  { label: "Site Updates", slug: "site-updates", icon: IconCalendarEvent },
-  { label: "Documents", slug: "documents", icon: IconFile },
-  { label: "Media", slug: "media", icon: IconPhoto },
-  { label: "Team", slug: "team", icon: IconUsers },
-  { label: "Decisions", slug: "decisions", icon: IconScale },
-  { label: "Change Orders", slug: "change-orders", icon: IconArrowLeftRight },
-  { label: "Transparency", slug: "transparency", icon: IconBuilding },
+// Display order only. Visibility is driven entirely by `enabledModules`.
+const CLIENT_MODULE_ORDER = [
+  "tasks",
+  "issues",
+  "site-updates",
+  "documents",
+  "media",
+  "team",
+  "decisions",
+  "change-orders",
+  "transparency",
 ];
 
-// These live under /dashboard/owner/projects/<projectId>/<slug> (modules)
-const moduleLinks: FeatureLink[] = [
-  { label: "Material Requests", slug: "material-requests", icon: IconBox },
-  { label: "Site Inventory", slug: "site-inventory", icon: IconBuildingFactory },
-  { label: "Attendance", slug: "attendance", icon: IconCalendarStats },
-  { label: "Fuel Log", slug: "fuel-log", icon: IconGauge },
-  { label: "BOQ", slug: "boq", icon: IconCalculator },
-  { label: "Estimation", slug: "estimation", icon: IconBallpen },
-  { label: "Cost Control", slug: "cost-control", icon: IconCash },
+const MODULE_ORDER = [
+  "material-requests",
+  "site-inventory",
+  "attendance",
+  "fuel-log",
+  "boq",
+  "estimation",
+  "cost-control",
 ];
 
-export function Sidebar() {
+const MODULE_ICONS: Record<string, TablerIcon> = {
+  tasks: IconCheckbox,
+  issues: IconAlertTriangle,
+  "site-updates": IconCalendarEvent,
+  documents: IconFile,
+  media: IconPhoto,
+  team: IconUsers,
+  decisions: IconScale,
+  "change-orders": IconArrowLeftRight,
+  transparency: IconBuilding,
+  "material-requests": IconBox,
+  "site-inventory": IconBuildingFactory,
+  attendance: IconCalendarStats,
+  "fuel-log": IconGauge,
+  boq: IconCalculator,
+  estimation: IconBallpen,
+  "cost-control": IconCash,
+};
+
+const DEFAULT_ICON: TablerIcon = IconBox;
+
+interface RenderableLink {
+  label: string;
+  href: string;
+  icon: TablerIcon;
+}
+
+function orderIndex(order: string[], key: string): number {
+  const idx = order.indexOf(key);
+  return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
+}
+
+export function Sidebar({ enabledModules }: { enabledModules: EnabledModule[] }) {
   const pathname = usePathname();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -100,7 +126,7 @@ export function Sidebar() {
     setSidebarOpen(false);
   }
 
-  function isActive(href: string) {
+  function isActive(href: string): boolean {
     if (inProject) {
       return pathname === href || pathname.startsWith(href + "/");
     }
@@ -109,6 +135,45 @@ export function Sidebar() {
     }
     return pathname === href;
   }
+
+  function renderLinks(items: RenderableLink[]) {
+    return (
+      <ul className="space-y-1">
+        {items.map((item) => {
+          const active = isActive(item.href);
+          const Icon = item.icon;
+          return (
+            <li key={item.href}>
+              <Button
+                variant={active ? "secondary" : "ghost"}
+                className="w-full justify-start gap-3 h-11"
+                onClick={() => navigate(item.href)}
+              >
+                <Icon className="h-5 w-5 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  const enabledClientModules = enabledModules
+    .filter((m) => m.category === "client_module")
+    .sort(
+      (a, b) => orderIndex(CLIENT_MODULE_ORDER, a.key) - orderIndex(CLIENT_MODULE_ORDER, b.key)
+    );
+
+  const enabledErmLinks = enabledModules
+    .filter((m) => m.category === "erp")
+    .sort((a, b) => orderIndex(MODULE_ORDER, a.key) - orderIndex(MODULE_ORDER, b.key));
+
+  const commonLinksRenderable: RenderableLink[] = commonLinks.map((item) => ({
+    label: item.label,
+    href: item.href,
+    icon: item.icon,
+  }));
 
   async function handleSignOut() {
     await supabaseBrowser.auth.signOut();
@@ -195,69 +260,26 @@ export function Sidebar() {
             {inProject && projectId ? (
               <>
                 <p className="text-xs font-medium text-muted-foreground px-3 mb-2">CLIENT MODULE</p>
-                <ul className="space-y-1">
-                  {clientModuleLinks.map((item) => {
-                    const href = `/dashboard/owner/projects/${projectId}/client-module/${item.slug}`;
-                    const active = isActive(href);
-                    const Icon = item.icon;
-                    return (
-                      <li key={href}>
-                        <Button
-                          variant={active ? "secondary" : "ghost"}
-                          className="w-full justify-start gap-3 h-11"
-                          onClick={() => navigate(href)}
-                        >
-                          <Icon className="h-5 w-5 shrink-0" />
-                          <span className="truncate">{item.label}</span>
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
-
+                {renderLinks(
+                  enabledClientModules.map((m) => ({
+                    label: m.name,
+                    href: `/dashboard/owner/projects/${projectId}/client-module/${m.key}`,
+                    icon: MODULE_ICONS[m.key] ?? DEFAULT_ICON,
+                  }))
+                )}
                 <p className="text-xs font-medium text-muted-foreground px-3 mt-6 mb-2">MODULES</p>
-                <ul className="space-y-1">
-                  {moduleLinks.map((item) => {
-                    const href = `/dashboard/owner/projects/${projectId}/${item.slug}`;
-                    const active = isActive(href);
-                    const Icon = item.icon;
-                    return (
-                      <li key={href}>
-                        <Button
-                          variant={active ? "secondary" : "ghost"}
-                          className="w-full justify-start gap-3 h-11"
-                          onClick={() => navigate(href)}
-                        >
-                          <Icon className="h-5 w-5 shrink-0" />
-                          <span className="truncate">{item.label}</span>
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                {renderLinks(
+                  enabledErmLinks.map((m) => ({
+                    label: m.name,
+                    href: `/dashboard/owner/projects/${projectId}/${m.key}`,
+                    icon: MODULE_ICONS[m.key] ?? DEFAULT_ICON,
+                  }))
+                )}
               </>
             ) : (
               <>
                 <p className="text-xs font-medium text-muted-foreground px-3 mb-2">MODULES</p>
-                <ul className="space-y-1">
-                  {commonLinks.map((item) => {
-                    const href = item.href;
-                    const active = isActive(href);
-                    const Icon = item.icon;
-                    return (
-                      <li key={href}>
-                        <Button
-                          variant={active ? "secondary" : "ghost"}
-                          className="w-full justify-start gap-3 h-11"
-                          onClick={() => navigate(href)}
-                        >
-                          <Icon className="h-5 w-5 shrink-0" />
-                          <span className="truncate">{item.label}</span>
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                {renderLinks(commonLinksRenderable)}
               </>
             )}
           </nav>
