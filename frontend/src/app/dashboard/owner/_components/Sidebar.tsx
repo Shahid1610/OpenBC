@@ -42,13 +42,30 @@ interface CommonLink {
 }
 
 const commonLinks: CommonLink[] = [
-  { label: "Projects", href: "/dashboard/owner/projects", icon: IconLayoutDashboard },
+  {
+    label: "Projects",
+    href: "/dashboard/owner/projects",
+    icon: IconLayoutDashboard,
+  },
   { label: "Clients", href: "/dashboard/owner/clients", icon: IconUsers },
   { label: "Settings", href: "/dashboard/owner/settings", icon: IconSettings },
   { label: "Audit", href: "/dashboard/owner/audit", icon: IconShieldCheck },
-  { label: "Notifications", href: "/dashboard/owner/notifications", icon: IconBell },
+  {
+    label: "Notifications",
+    href: "/dashboard/owner/notifications",
+    icon: IconBell,
+  },
+  {
+    label: "Attendance",
+    href: "/dashboard/owner/attendance",
+    icon: IconCalendarStats,
+  },
   { label: "Staff", href: "/dashboard/owner/staff", icon: IconIdBadge },
-  { label: "Approvals", href: "/dashboard/owner/approvals", icon: IconClipboardCheck },
+  {
+    label: "Approvals",
+    href: "/dashboard/owner/approvals",
+    icon: IconClipboardCheck,
+  },
   { label: "Equipment", href: "/dashboard/owner/equipment", icon: IconTool },
 ];
 
@@ -107,7 +124,11 @@ function orderIndex(order: string[], key: string): number {
   return idx === -1 ? Number.MAX_SAFE_INTEGER : idx;
 }
 
-export function Sidebar({ enabledModules }: { enabledModules: EnabledModule[] }) {
+export function Sidebar({
+  enabledModules,
+}: {
+  enabledModules: EnabledModule[];
+}) {
   const pathname = usePathname();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -162,12 +183,17 @@ export function Sidebar({ enabledModules }: { enabledModules: EnabledModule[] })
   const enabledClientModules = enabledModules
     .filter((m) => m.category === "client_module")
     .sort(
-      (a, b) => orderIndex(CLIENT_MODULE_ORDER, a.key) - orderIndex(CLIENT_MODULE_ORDER, b.key)
+      (a, b) =>
+        orderIndex(CLIENT_MODULE_ORDER, a.key) -
+        orderIndex(CLIENT_MODULE_ORDER, b.key),
     );
 
   const enabledErmLinks = enabledModules
     .filter((m) => m.category === "erp")
-    .sort((a, b) => orderIndex(MODULE_ORDER, a.key) - orderIndex(MODULE_ORDER, b.key));
+    .sort(
+      (a, b) =>
+        orderIndex(MODULE_ORDER, a.key) - orderIndex(MODULE_ORDER, b.key),
+    );
 
   const commonLinksRenderable: RenderableLink[] = commonLinks.map((item) => ({
     label: item.label,
@@ -185,13 +211,23 @@ export function Sidebar({ enabledModules }: { enabledModules: EnabledModule[] })
     <>
       {/* Mobile header */}
       <header className="sticky top-0 z-40 flex items-center justify-between border-b bg-white px-3 py-2.5 dark:bg-zinc-900 dark:border-zinc-800 lg:hidden">
-        <Button variant="ghost" size="icon" onClick={() => setSidebarOpen(true)} className="h-9 w-9">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => setSidebarOpen(true)}
+          className="h-9 w-9"
+        >
           <IconMenu className="h-5 w-5" />
         </Button>
         <span className="text-sm font-semibold">
           {inProject ? "Project" : "Owner Dashboard"}
         </span>
-        <Button variant="ghost" size="icon" onClick={handleSignOut} className="h-9 w-9">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={handleSignOut}
+          className="h-9 w-9"
+        >
           <IconLogout className="h-5 w-5" />
         </Button>
       </header>
@@ -235,8 +271,14 @@ export function Sidebar({ enabledModules }: { enabledModules: EnabledModule[] })
                 Project Menu
               </label>
               <Button
-                variant="ghost"
-                onClick={() => navigate(`/dashboard/owner/projects/${projectId}/overview`)}
+                variant={
+                  pathname === `/dashboard/owner/projects/${projectId}/overview`
+                    ? "secondary"
+                    : "ghost"
+                }
+                onClick={() =>
+                  navigate(`/dashboard/owner/projects/${projectId}/overview`)
+                }
                 className="w-full justify-start gap-3 h-9"
               >
                 <IconLayoutDashboard className="h-4 w-4 shrink-0" />
@@ -248,7 +290,7 @@ export function Sidebar({ enabledModules }: { enabledModules: EnabledModule[] })
           <nav className="flex-1 overflow-y-auto px-3 py-4">
             {!inProject && (
               <Button
-                variant="ghost"
+                variant={pathname === "/dashboard/owner" ? "secondary" : "ghost"}
                 onClick={() => navigate("/dashboard/owner")}
                 className="w-full justify-start gap-3 h-11 mb-1"
               >
@@ -259,33 +301,43 @@ export function Sidebar({ enabledModules }: { enabledModules: EnabledModule[] })
 
             {inProject && projectId ? (
               <>
-                <p className="text-xs font-medium text-muted-foreground px-3 mb-2">CLIENT MODULE</p>
+                <p className="text-xs font-medium text-muted-foreground px-3 mb-2">
+                  CLIENT MODULE
+                </p>
                 {renderLinks(
                   enabledClientModules.map((m) => ({
                     label: m.name,
                     href: `/dashboard/owner/projects/${projectId}/client-module/${m.key}`,
                     icon: MODULE_ICONS[m.key] ?? DEFAULT_ICON,
-                  }))
+                  })),
                 )}
-                <p className="text-xs font-medium text-muted-foreground px-3 mt-6 mb-2">MODULES</p>
+                <p className="text-xs font-medium text-muted-foreground px-3 mt-6 mb-2">
+                  MODULES
+                </p>
                 {renderLinks(
                   enabledErmLinks.map((m) => ({
                     label: m.name,
                     href: `/dashboard/owner/projects/${projectId}/${m.key}`,
                     icon: MODULE_ICONS[m.key] ?? DEFAULT_ICON,
-                  }))
+                  })),
                 )}
               </>
             ) : (
               <>
-                <p className="text-xs font-medium text-muted-foreground px-3 mb-2">MODULES</p>
+                <p className="text-xs font-medium text-muted-foreground px-3 mb-2">
+                  ORGANIZATION
+                </p>
                 {renderLinks(commonLinksRenderable)}
               </>
             )}
           </nav>
 
           <div className="border-t px-4 py-4 dark:border-zinc-800">
-            <Button variant="ghost" className="w-full justify-start gap-3" onClick={handleSignOut}>
+            <Button
+              variant="ghost"
+              className="w-full justify-start gap-3"
+              onClick={handleSignOut}
+            >
               <IconLogout className="h-4 w-4" />
               Sign Out
             </Button>

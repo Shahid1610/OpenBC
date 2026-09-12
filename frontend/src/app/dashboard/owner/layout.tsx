@@ -28,7 +28,11 @@ export default async function OwnerLayout({
   let enabledModules: EnabledModule[] = [];
   if (membership?.organization_id) {
     try {
-      enabledModules = await getEnabledModules(membership.organization_id, "project");
+      const [projectModules, orgModules] = await Promise.all([
+        getEnabledModules(membership.organization_id, "project"),
+        getEnabledModules(membership.organization_id, "org"),
+      ]);
+      enabledModules = [...projectModules, ...orgModules];
     } catch (err) {
       console.error("Failed to load enabled modules for sidebar:", err);
     }
