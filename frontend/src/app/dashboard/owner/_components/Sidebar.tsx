@@ -44,6 +44,7 @@ interface CommonLink {
   icon: TablerIcon
 }
 
+<<<<<<< HEAD
 interface RenderableLink {
   label: string
   href: string
@@ -61,10 +62,15 @@ const commonLinks: CommonLink[] = [
     icon: IconBallpen,
   },
   {
+=======
+const commonLinks: CommonLink[] = [
+  {
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
     label: "Projects",
     href: "/dashboard/owner/projects",
     icon: IconLayoutDashboard,
   },
+<<<<<<< HEAD
   {
     label: "Clients",
     href: "/dashboard/owner/clients",
@@ -80,21 +86,35 @@ const commonLinks: CommonLink[] = [
     href: "/dashboard/owner/audit",
     icon: IconShieldCheck,
   },
+=======
+  { label: "Clients", href: "/dashboard/owner/clients", icon: IconUsers },
+  { label: "Settings", href: "/dashboard/owner/settings", icon: IconSettings },
+  { label: "Audit", href: "/dashboard/owner/audit", icon: IconShieldCheck },
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
   {
     label: "Notifications",
     href: "/dashboard/owner/notifications",
     icon: IconBell,
   },
   {
+<<<<<<< HEAD
     label: "Staff",
     href: "/dashboard/owner/staff",
     icon: IconIdBadge,
   },
+=======
+    label: "Attendance",
+    href: "/dashboard/owner/attendance",
+    icon: IconCalendarStats,
+  },
+  { label: "Staff", href: "/dashboard/owner/staff", icon: IconIdBadge },
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
   {
     label: "Approvals",
     href: "/dashboard/owner/approvals",
     icon: IconClipboardCheck,
   },
+<<<<<<< HEAD
   {
     label: "Equipment",
     href: "/dashboard/owner/equipment",
@@ -105,6 +125,10 @@ const commonLinks: CommonLink[] = [
 /* =========================================================
    CLIENT MODULE ORDER
 ========================================================= */
+=======
+  { label: "Equipment", href: "/dashboard/owner/equipment", icon: IconTool },
+];
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
 
 const CLIENT_MODULE_ORDER = [
   "tasks",
@@ -172,6 +196,7 @@ function orderIndex(
     : index
 }
 
+<<<<<<< HEAD
 /* =========================================================
    SIDEBAR
 ========================================================= */
@@ -197,6 +222,16 @@ export function Sidebar({
   const segments = pathname
     .split("/")
     .filter(Boolean)
+=======
+export function Sidebar({
+  enabledModules,
+}: {
+  enabledModules: EnabledModule[];
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
 
   const inProject =
     segments[0] === "dashboard" &&
@@ -325,6 +360,7 @@ export function Sidebar({
     )
   }
 
+<<<<<<< HEAD
   /* =======================================================
      ENABLED CLIENT MODULES
   ======================================================= */
@@ -347,6 +383,22 @@ export function Sidebar({
             b.key
           )
       )
+=======
+  const enabledClientModules = enabledModules
+    .filter((m) => m.category === "client_module")
+    .sort(
+      (a, b) =>
+        orderIndex(CLIENT_MODULE_ORDER, a.key) -
+        orderIndex(CLIENT_MODULE_ORDER, b.key),
+    );
+
+  const enabledErmLinks = enabledModules
+    .filter((m) => m.category === "erp")
+    .sort(
+      (a, b) =>
+        orderIndex(MODULE_ORDER, a.key) - orderIndex(MODULE_ORDER, b.key),
+    );
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
 
   /* =======================================================
      ENABLED ERP MODULES
@@ -401,6 +453,7 @@ export function Sidebar({
 
   return (
     <>
+<<<<<<< HEAD
       {/* ===================================================
           MOBILE HEADER
       =================================================== */}
@@ -412,6 +465,14 @@ export function Sidebar({
           onClick={() =>
             setSidebarOpen(true)
           }
+=======
+      {/* Mobile header */}
+      <header className="sticky top-0 z-40 flex items-center justify-between border-b bg-white px-3 py-2.5 dark:bg-zinc-900 dark:border-zinc-800 lg:hidden">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => setSidebarOpen(true)}
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
           className="h-9 w-9"
         >
           <IconMenu className="h-5 w-5" />
@@ -422,7 +483,10 @@ export function Sidebar({
             ? projectName
             : "Owner Dashboard"}
         </span>
+<<<<<<< HEAD
 
+=======
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
         <Button
           variant="ghost"
           size="icon"
@@ -503,6 +567,7 @@ export function Sidebar({
               {/* ALL PROJECTS */}
 
               <Button
+<<<<<<< HEAD
                 type="button"
                 variant="ghost"
                 onClick={() =>
@@ -511,6 +576,17 @@ export function Sidebar({
                   )
                 }
                 className="mb-4 h-10 w-full justify-start gap-3"
+=======
+                variant={
+                  pathname === `/dashboard/owner/projects/${projectId}/overview`
+                    ? "secondary"
+                    : "ghost"
+                }
+                onClick={() =>
+                  navigate(`/dashboard/owner/projects/${projectId}/overview`)
+                }
+                className="w-full justify-start gap-3 h-9"
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
               >
                 <IconArrowLeft className="h-4 w-4" />
 
@@ -560,14 +636,29 @@ export function Sidebar({
             </div>
           )}
 
+<<<<<<< HEAD
           {/* ===============================================
               NAVIGATION
           =============================================== */}
+=======
+          <nav className="flex-1 overflow-y-auto px-3 py-4">
+            {!inProject && (
+              <Button
+                variant={pathname === "/dashboard/owner" ? "secondary" : "ghost"}
+                onClick={() => navigate("/dashboard/owner")}
+                className="w-full justify-start gap-3 h-11 mb-1"
+              >
+                <IconLayoutDashboard className="h-5 w-5 shrink-0" />
+                <span className="truncate">Dashboard</span>
+              </Button>
+            )}
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
 
           <nav className="flex-1 overflow-y-auto px-3 py-4">
 
             {!inProject && (
               <>
+<<<<<<< HEAD
                 {/* OWNER DASHBOARD */}
 
                 <Button
@@ -596,6 +687,27 @@ export function Sidebar({
 
                 {renderLinks(
                   commonLinksRenderable
+=======
+                <p className="text-xs font-medium text-muted-foreground px-3 mb-2">
+                  CLIENT MODULE
+                </p>
+                {renderLinks(
+                  enabledClientModules.map((m) => ({
+                    label: m.name,
+                    href: `/dashboard/owner/projects/${projectId}/client-module/${m.key}`,
+                    icon: MODULE_ICONS[m.key] ?? DEFAULT_ICON,
+                  })),
+                )}
+                <p className="text-xs font-medium text-muted-foreground px-3 mt-6 mb-2">
+                  MODULES
+                </p>
+                {renderLinks(
+                  enabledErmLinks.map((m) => ({
+                    label: m.name,
+                    href: `/dashboard/owner/projects/${projectId}/${m.key}`,
+                    icon: MODULE_ICONS[m.key] ?? DEFAULT_ICON,
+                  })),
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
                 )}
               </>
             )}
@@ -606,6 +718,7 @@ export function Sidebar({
 
             {inProject && projectId && (
               <>
+<<<<<<< HEAD
                 {/* CLIENT MODULE */}
 
                 {enabledClientModules.length >
@@ -663,6 +776,12 @@ export function Sidebar({
                     )}
                   </>
                 )}
+=======
+                <p className="text-xs font-medium text-muted-foreground px-3 mb-2">
+                  ORGANIZATION
+                </p>
+                {renderLinks(commonLinksRenderable)}
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
               </>
             )}
           </nav>
@@ -673,10 +792,16 @@ export function Sidebar({
 
           <div className="border-t px-4 py-4 dark:border-zinc-800">
             <Button
+<<<<<<< HEAD
               type="button"
               variant="ghost"
               onClick={handleSignOut}
               className="w-full justify-start gap-3"
+=======
+              variant="ghost"
+              className="w-full justify-start gap-3"
+              onClick={handleSignOut}
+>>>>>>> e7a59a41a478bf19f7cdbe376d2bc414d80b1271
             >
               <IconLogout className="h-4 w-4" />
 
