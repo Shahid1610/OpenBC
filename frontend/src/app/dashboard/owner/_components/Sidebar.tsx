@@ -15,8 +15,6 @@ import {
   IconShieldCheck,
   IconBell,
   IconIdBadge,
-  IconClipboardCheck,
-  IconTool,
   IconMenu,
   IconX,
   IconBuilding,
@@ -91,16 +89,6 @@ const commonLinks: CommonLink[] = [
     label: "Notifications",
     href: "/dashboard/owner/notifications",
     icon: IconBell,
-  },
-  {
-    label: "Approvals",
-    href: "/dashboard/owner/approvals",
-    icon: IconClipboardCheck,
-  },
-  {
-    label: "Equipment",
-    href: "/dashboard/owner/equipment",
-    icon: IconTool,
   },
 ]
 
