@@ -144,7 +144,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
 
   // 3. Fetch linked material requests count per BOQ item
   const { data: mrData } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .select("id, boq_item_id")
     .eq("project_id", projectId)
     .not("boq_item_id", "is", null);

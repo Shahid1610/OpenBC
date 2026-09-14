@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { notFound } from "next/navigation";
+import { redirect, notFound } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
@@ -40,22 +40,56 @@ function statusLabel(status: string) {
   return status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+type PageProps = {
+  params: Promise<{ projectId: string }>;
+};
+
 export default async function ProjectOverviewPage({
   params,
-}: {
-  params: Promise<{ projectId: string }>;
-}) {
+}: PageProps) {
   const { projectId } = await params;
   const supabase = await createClient();
 
-  const { data: project } = await supabase
+  /*
+   * 1. Auth check
+   */
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect("/login");
+  }
+
+  /*
+   * 2. Organization Membership check
+   */
+  const { data: membership, error: membershipError } = await supabase
+    .from("organization_members")
+    .select("organization_id, role, status")
+    .eq("user_id", user.id)
+    .eq("status", "active")
+    .maybeSingle();
+
+  if (membershipError || !membership) {
+    redirect("/dashboard");
+  }
+
+  /*
+   * 3. Project Validation
+   */
+  const { data: project, error: projectError } = await supabase
     .from("projects")
     .select("*")
     .eq("id", projectId)
-    .single();
+    .maybeSingle();
 
-  if (!project) {
+  if (projectError || !project) {
     notFound();
+  }
+
+  if (project.organization_id !== membership.organization_id) {
+    redirect("/dashboard/owner");
   }
 
   const { data: phases } = await supabase
