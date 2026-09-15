@@ -119,7 +119,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
 
   // 1. Material Requests + items + material details
   const { data: mrData, error: mrError } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .select(`
       id, project_id, request_number, procurement_path, status, urgency, required_by, notes, requested_by, created_at, updated_at,
       items:material_request_items(
@@ -464,7 +464,7 @@ export async function createMaterialRequest(
 
   // 1. Insert header
   const { data: mr, error: mrError } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .insert({
       project_id: projectId,
       procurement_path: input.procurementPath,
@@ -585,7 +585,7 @@ export async function createMaterialRequest(
     }
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return {
     success: true,
     requestId: mr.id,
@@ -610,7 +610,7 @@ export async function approveMaterialRequestAction(
   // Check authorization
   const allowed = await hasModulePermission(
     membership.id,
-    "material-requests",
+    "procurement",
     "approve"
   );
   if (!allowed) {
@@ -619,7 +619,7 @@ export async function approveMaterialRequestAction(
 
   // Fetch the MR
   const { data: mr, error: fetchError } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .select(`
       id, project_id, request_number, procurement_path, status, urgency, required_by, notes,
       items:material_request_items(material_id, quantity, unit)
@@ -642,7 +642,7 @@ export async function approveMaterialRequestAction(
 
   // Update status to approved
   const { error: updateError } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .update({ status: "approved", updated_at: new Date().toISOString() })
     .eq("id", requestId);
 
@@ -706,7 +706,7 @@ export async function approveMaterialRequestAction(
     }
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true };
 }
 
@@ -729,7 +729,7 @@ export async function rejectMaterialRequestAction(
   // Check authorization
   const allowed = await hasModulePermission(
     membership.id,
-    "material-requests",
+    "procurement",
     "approve"
   );
   if (!allowed) {
@@ -738,7 +738,7 @@ export async function rejectMaterialRequestAction(
 
   // Fetch the MR
   const { data: mr, error: fetchError } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .select("id, project_id, request_number, status")
     .eq("id", requestId)
     .eq("project_id", projectId)
@@ -758,7 +758,7 @@ export async function rejectMaterialRequestAction(
 
   // Update status to rejected
   const { error: updateError } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .update({ status: "rejected", updated_at: new Date().toISOString() })
     .eq("id", requestId);
 
@@ -785,7 +785,7 @@ export async function rejectMaterialRequestAction(
     },
   });
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true };
 }
 
@@ -812,7 +812,7 @@ export async function updateMaterialRequestStatus(
   const { supabase } = await getOwnerContext(projectId);
 
   const { error } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .update({ status, updated_at: new Date().toISOString() })
     .eq("id", requestId)
     .eq("project_id", projectId);
@@ -821,7 +821,7 @@ export async function updateMaterialRequestStatus(
     throw new Error(`Failed to update request status: ${error.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true };
 }
 
@@ -881,7 +881,7 @@ export async function createRfq(
     throw new Error(`Failed to add RFQ items: ${itemsError.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, rfqId: rfq.id, rfqNumber: rfq.rfq_number };
 }
 
@@ -913,7 +913,7 @@ export async function inviteVendorsToRfq(
     throw new Error(`Failed to invite vendors: ${error.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true };
 }
 
@@ -979,7 +979,7 @@ export async function recordRfqQuote(
     .eq("rfq_id", rfqId)
     .eq("vendor_id", vendorId);
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, quoteId: quote.id };
 }
 
@@ -1107,7 +1107,7 @@ export async function awardRfqQuote(
     }
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, poId: po.id, poNumber: po.po_number };
 }
 
@@ -1178,12 +1178,12 @@ export async function createPurchaseOrder(
   // If linked to material request, update its status
   if (input.materialRequestId) {
     await supabase
-      .from("material_requests")
+      .from("procurement")
       .update({ status: "fulfilled", updated_at: new Date().toISOString() })
       .eq("id", input.materialRequestId);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, poId: po.id, poNumber: po.po_number };
 }
 
@@ -1207,7 +1207,7 @@ export async function updatePurchaseOrderStatus(
     throw new Error(`Failed to update Purchase Order: ${error.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true };
 }
 
@@ -1268,7 +1268,7 @@ export async function recordGoodsReceipt(
     throw new Error(`Failed to add GRN items: ${itemsError.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, grnId: grn.id, grnNumber: grn.grn_number };
 }
 
@@ -1309,7 +1309,7 @@ export async function recordVendorInvoice(
     throw new Error(`Failed to record invoice: ${error.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, invoiceId: invoice.id };
 }
 
@@ -1337,7 +1337,7 @@ export async function recordInvoicePayment(
     throw new Error(`Failed to update invoice payment: ${error.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true };
 }
 
@@ -1378,7 +1378,7 @@ export async function createVendor(
     throw new Error(`Failed to create vendor: ${error.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, vendorId: vendor.id };
 }
 
@@ -1458,7 +1458,7 @@ export async function createMaterialAction(
     throw new Error(`Failed to create material: ${insertError.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, material: newMaterial };
 }
 
@@ -1495,7 +1495,7 @@ export async function createSimplePurchaseOrder(
 
   // 1. Insert Material Request Header (fulfilled immediately since PO is directly issued)
   const { data: mr, error: mrError } = await supabase
-    .from("material_requests")
+    .from("procurement")
     .insert({
       project_id: projectId,
       procurement_path: "simple_purchase",
@@ -1590,7 +1590,7 @@ export async function createSimplePurchaseOrder(
     throw new Error(`Failed to add Purchase Order items: ${poItemsError.message}`);
   }
 
-  revalidatePath(`/dashboard/owner/projects/${projectId}/material-requests`);
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return {
     success: true,
     mrId: mr.id,

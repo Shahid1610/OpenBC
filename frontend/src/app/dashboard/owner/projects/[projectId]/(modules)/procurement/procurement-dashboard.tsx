@@ -27,7 +27,7 @@ import { GoodsReceiptDialog } from "./goods-receipt-dialog";
 import { VendorInvoiceDialog } from "./vendor-invoice-dialog";
 import { VendorCreateDialog } from "./vendor-create-dialog";
 import { MaterialCreateDialog } from "./material-create-dialog";
-import { MaterialRequestViewDialog } from "./material-request-view-dialog";
+import { MaterialRequestViewDialog } from "./procurement-view-dialog";
 import {
   approveMaterialRequestAction,
   rejectMaterialRequestAction,

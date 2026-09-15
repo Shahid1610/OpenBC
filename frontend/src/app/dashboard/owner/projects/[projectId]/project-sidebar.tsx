@@ -40,9 +40,19 @@ const projectMenus = [
     icon: "▣",
   },
   {
+    label: "Phases & Milestones",
+    path: "phases-milestones",
+    icon: "◆",
+  },
+  {
     label: "Cost Control",
     path: "cost-control",
     icon: "₹",
+  },
+  {
+    label: "Profitability",
+    path: "profitability",
+    icon: "◈",
   },
   {
     label: "Petty Cash",
