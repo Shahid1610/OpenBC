@@ -43,6 +43,7 @@ export interface TransactionHistoryRow {
   date: string;
   type: string;
   quantity: number;
+  unitCost: number | null;
   unit: string;
   balanceAfter: number;
   referenceNumber: string | null;

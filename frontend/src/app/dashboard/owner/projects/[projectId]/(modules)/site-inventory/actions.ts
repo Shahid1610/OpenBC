@@ -103,6 +103,8 @@ type RawHistoryRow = {
   created_at: string | null;
   transaction_type: string;
   quantity: number | null;
+  unit_cost: number | null;
+  total_cost: number | null;
   balance_after: number | null;
   reference_number: string | null;
   notes: string | null;
@@ -153,8 +155,8 @@ export async function getSiteInventoryData(
     `)
     .eq("project_id", projectId);
 
-  // 3. 'received' transactions — source for LAST DELIVERY and the latest
-  //    known per-transaction unit cost used for STOCK VALUE.
+  // 3. 'received' transactions — source for LAST DELIVERY only. Stock VALUE
+  //    is derived from a full-ledger weighted-average replay below (§6b).
   const { data: receivedRows } = await supabase
     .from("inventory_transactions")
     .select(
@@ -167,16 +169,11 @@ export async function getSiteInventoryData(
   type ReceivedRow = NonNullable<typeof receivedRows>[number];
 
   const lastDeliveryByMaterial = new Map<string, ReceivedRow>();
-  const latestUnitCostByMaterial = new Map<string, number>();
 
   for (const txn of receivedRows ?? []) {
     // newest-first: first occurrence per material is the latest delivery
     if (!lastDeliveryByMaterial.has(txn.material_id)) {
       lastDeliveryByMaterial.set(txn.material_id, txn);
-    }
-    // newest txn that actually carries a unit cost wins
-    if (!latestUnitCostByMaterial.has(txn.material_id) && txn.unit_cost != null) {
-      latestUnitCostByMaterial.set(txn.material_id, Number(txn.unit_cost));
     }
   }
 
@@ -251,8 +248,8 @@ export async function getSiteInventoryData(
   const { data: historyRows } = await supabase
     .from("inventory_transactions")
     .select(`
-      id, material_id, created_at, transaction_type, quantity, balance_after,
-      reference_number, notes,
+      id, material_id, created_at, transaction_type, quantity,
+      unit_cost, total_cost, balance_after, reference_number, notes,
       material:materials(unit_of_measure)
     `)
     .eq("project_id", projectId)
@@ -266,27 +263,59 @@ export async function getSiteInventoryData(
     date: formatDate(row.created_at),
     type: row.transaction_type,
     quantity: Number(row.quantity),
+    unitCost: row.unit_cost == null ? null : Number(row.unit_cost),
     unit: row.material?.unit_of_measure ?? "",
     balanceAfter: Number(row.balance_after),
     referenceNumber: row.reference_number ?? null,
     notes: row.notes ?? null,
   }));
 
+  // 6b. Moving weighted-average valuation — replay the immutable ledger in
+  //     chronological order (the rows above are newest-first, so reverse).
+  //     Stock VALUE is the running value per material:
+  //       received  value += qty × cost
+  //       returned  value += qty × cost (no cost → current average, value-neutral)
+  //       issued    value -= qty × current average
+  //     A 'received' transaction without a unit cost falls back to the
+  //     material's standard unit cost.
+  const stockQtyByMaterial = new Map<string, number>();
+  const stockValueByMaterial = new Map<string, number>();
+
+  for (const row of [...(historyRows ?? [])].reverse() as unknown as RawHistoryRow[]) {
+    const qty = Number(row.quantity);
+    if (qty <= 0) continue;
+    const stdCost = materialById.get(row.material_id)?.standardUnitCost ?? 0;
+    const priorValue = stockValueByMaterial.get(row.material_id) ?? 0;
+    const priorQty = stockQtyByMaterial.get(row.material_id) ?? 0;
+
+    if (
+      row.transaction_type === "received" ||
+      row.transaction_type === "returned"
+    ) {
+      const cost =
+        row.unit_cost != null
+          ? Number(row.unit_cost)
+          : row.transaction_type === "returned" && priorQty > 0
+            ? priorValue / priorQty
+            : stdCost;
+      stockValueByMaterial.set(row.material_id, priorValue + qty * cost);
+      stockQtyByMaterial.set(row.material_id, priorQty + qty);
+    } else if (row.transaction_type === "issued") {
+      const avg = priorQty > 0 ? priorValue / priorQty : 0;
+      stockValueByMaterial.set(row.material_id, Math.max(0, priorValue - qty * avg));
+      stockQtyByMaterial.set(row.material_id, Math.max(0, priorQty - qty));
+    }
+  }
+
   // 7. Compose Stock tab rows
-  // NOTE — documented open question (§6): Stock Value is computed from the
-  // LATEST KNOWN per-transaction unit cost (total_cost/quantity at the moment
-  // of the most recent 'received' movement), falling back to the material's
-  // standard_unit_cost when no transaction exists yet. This matches what the
-  // inventory_transactions schema was built to support (real costing) instead
-  // of a simple standard-rate valuation, and can be revisited freely later.
+  // NOTE — Stock Value uses the moving weighted-average valuation replayed
+  // from the immutable ledger above (§6b). Materials with no ledger entries
+  // yet fall back to quantity_on_hand × standard_unit_cost.
   const stockItems: StockItem[] = (stockRows ?? []).map((row) => {
     const material = materialById.get(row.material_id);
     const lastDelivery = lastDeliveryByMaterial.get(row.material_id);
     const quantityOnHand = Number(row.quantity_on_hand);
-    const unitCost =
-      latestUnitCostByMaterial.get(row.material_id) ??
-      material?.standardUnitCost ??
-      0;
+    const replayedValue = stockValueByMaterial.get(row.material_id);
 
     return {
       materialId: row.material_id,
@@ -295,7 +324,8 @@ export async function getSiteInventoryData(
       quantityOnHand,
       minimumStockLevel: Number(row.minimum_stock_level),
       unit: material?.unitOfMeasure ?? "",
-      value: quantityOnHand * unitCost,
+      value:
+        replayedValue ?? quantityOnHand * (material?.standardUnitCost ?? 0),
       lastDelivery: lastDelivery
         ? `${formatNumber(Number(lastDelivery.quantity))} ${
             material?.unitOfMeasure ?? ""
@@ -341,14 +371,14 @@ type MovementInput = {
 
 export async function addStockAction(
   projectId: string,
-  input: MovementInput & { supplier: string }
+  input: MovementInput & { supplier: string; estimatedValue: number | null }
 ) {
   const { organizationId } = await requireProjectContext(projectId);
   const supabase = await createClient();
 
-  // Manual Add Stock has no unit-cost field in the UI (screenshot 2). Per the
-  // documented decision (§6) we default p_unit_cost to the material's standard
-  // unit cost. Flag: a real receiving flow would want to capture actual cost.
+  // When the user types an Estimated Value it is submitted as the transaction's
+  // per-unit cost (p_unit_cost). An empty input falls back to the material's
+  // standard unit cost.
   const { data: material } = await supabase
     .from("materials")
     .select("standard_unit_cost")
@@ -361,7 +391,7 @@ export async function addStockAction(
     p_material_id: input.materialId,
     p_transaction_type: "received",
     p_quantity: input.quantity,
-    p_unit_cost: material?.standard_unit_cost ?? null,
+    p_unit_cost: input.estimatedValue ?? material?.standard_unit_cost ?? null,
     p_supplier_name: input.supplier.trim() || null,
   });
 

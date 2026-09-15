@@ -6,7 +6,7 @@ import {
   IconAlertTriangle,
   IconCurrencyRupee,
   IconTruckDelivery,
-  IconRotate,
+  // IconRotate, // Returns (commented pending full proof plan)
   IconBox,
   IconSearch,
   IconHistory,
@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AddStockDialog } from "./add-stock-dialog";
 import { IssueStockDialog } from "./issue-stock-dialog";
-import { ReturnStockDialog } from "./return-stock-dialog";
+// import { ReturnStockDialog } from "./return-stock-dialog"; // pending full proof plan
 import type { SiteInventoryData, StockItem } from "./types";
 
 interface InventoryDashboardProps {
@@ -31,7 +31,7 @@ type StockStatus = "in" | "low" | "out";
 
 const TABS: { key: Tab; label: string; icon: typeof IconBox }[] = [
   { key: "stock", label: "Stock", icon: IconBox },
-  { key: "returns", label: "Returns", icon: IconRotate },
+  // { key: "returns", label: "Returns", icon: IconRotate }, // pending full proof plan
   { key: "procurement", label: "From Procurement", icon: IconTruckDelivery },
 ];
 
@@ -86,7 +86,7 @@ export function InventoryDashboard({
 
   const [addOpen, setAddOpen] = useState(false);
   const [issueOpen, setIssueOpen] = useState(false);
-  const [returnOpen, setReturnOpen] = useState(false);
+  // const [returnOpen, setReturnOpen] = useState(false); // pending full proof plan
 
   const [historyMaterialId, setHistoryMaterialId] = useState<string | null>(
     null
@@ -145,12 +145,12 @@ export function InventoryDashboard({
       icon: IconTruckDelivery,
       tint: "bg-emerald-100 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400",
     },
-    {
-      label: "Returns",
-      value: String(data.summary.returns),
-      icon: IconRotate,
-      tint: "bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400",
-    },
+    // {
+    //   label: "Returns",
+    //   value: String(data.summary.returns),
+    //   icon: IconRotate,
+    //   tint: "bg-amber-100 text-amber-600 dark:bg-amber-900/40 dark:text-amber-400",
+    // }, // pending full proof plan
   ];
 
   return (
@@ -178,6 +178,7 @@ export function InventoryDashboard({
           >
             − Issue Stock
           </Button>
+          {/* Return Stock button — pending full proof plan
           <Button
             type="button"
             variant="outline"
@@ -185,6 +186,7 @@ export function InventoryDashboard({
           >
             ↺ Return Stock
           </Button>
+          */}
         </div>
       </div>
 
@@ -364,8 +366,8 @@ export function InventoryDashboard({
       )}
 
       {/* ===========================================
-          RETURNS TAB
-      =========================================== */}
+          RETURNS TAB — pending full proof plan
+      ===========================================
       {activeTab === "returns" && (
         <div className="space-y-4">
           <p className="rounded-lg bg-slate-100 px-4 py-3 text-sm text-slate-600 dark:bg-zinc-800/60 dark:text-slate-300">
@@ -421,6 +423,7 @@ export function InventoryDashboard({
           )}
         </div>
       )}
+      =========================================== */}
 
       {/* ===========================================
           FROM PROCUREMENT TAB
@@ -505,12 +508,14 @@ export function InventoryDashboard({
         materials={data.materials}
         stockItems={data.stockItems}
       />
+      {/* ReturnStockDialog — pending full proof plan
       <ReturnStockDialog
         open={returnOpen}
         onClose={() => setReturnOpen(false)}
         projectId={projectId}
         materials={data.materials}
       />
+      */}
 
       {/* ===========================================
           HISTORY MODAL
@@ -554,6 +559,7 @@ export function InventoryDashboard({
                       <th className="px-2 py-2 font-medium">Date</th>
                       <th className="px-2 py-2 font-medium">Type</th>
                       <th className="px-2 py-2 font-medium">Qty</th>
+                      <th className="px-2 py-2 font-medium">Price/Unit</th>
                       <th className="px-2 py-2 font-medium">Balance</th>
                       <th className="px-2 py-2 font-medium">Reference</th>
                       <th className="px-2 py-2 font-medium">Notes</th>
@@ -576,6 +582,13 @@ export function InventoryDashboard({
                           <span className="text-muted-foreground">
                             {row.unit}
                           </span>
+                        </td>
+                        <td className="whitespace-nowrap px-2 py-2.5">
+                          {row.unitCost != null
+                            ? `₹${Number(row.unitCost.toFixed(2)).toLocaleString(
+                                "en-IN"
+                              )}`
+                            : "—"}
                         </td>
                         <td className="px-2 py-2.5">
                           {formatQuantity(row.balanceAfter)}

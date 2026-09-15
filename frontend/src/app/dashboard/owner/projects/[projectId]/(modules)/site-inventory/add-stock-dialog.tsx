@@ -7,10 +7,6 @@ import { Button } from "@/components/ui/button";
 import { addStockAction } from "./actions";
 import type { InventoryMaterial } from "./types";
 
-function formatEstimatedValue(value: number): string {
-  return `₹${value.toLocaleString("en-IN")}`;
-}
-
 interface AddStockDialogProps {
   open: boolean;
   onClose: () => void;
@@ -28,6 +24,7 @@ export function AddStockDialog({
   const [materialId, setMaterialId] = useState("");
   const [quantity, setQuantity] = useState("");
   const [supplier, setSupplier] = useState("");
+  const [estimatedValue, setEstimatedValue] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,13 +32,6 @@ export function AddStockDialog({
 
   const selectedMaterial = materials.find((m) => m.id === materialId);
   const unit = selectedMaterial?.unitOfMeasure ?? "—";
-  const rate = selectedMaterial?.standardUnitCost ?? null;
-  const showEstimatedValue = !!selectedMaterial && rate != null && rate > 0;
-  const qtyNum =
-    Number.isFinite(Number(quantity)) && Number(quantity) > 0
-      ? Number(quantity)
-      : 0;
-  const estimatedValue = showEstimatedValue ? Math.round(qtyNum * rate) : 0;
   const canSubmit =
     materialId !== "" && quantity !== "" && Number(quantity) > 0;
 
@@ -49,6 +39,7 @@ export function AddStockDialog({
     setMaterialId("");
     setQuantity("");
     setSupplier("");
+    setEstimatedValue("");
     setError(null);
   }
 
@@ -61,6 +52,8 @@ export function AddStockDialog({
         materialId,
         quantity: Number(quantity),
         supplier,
+        estimatedValue:
+          estimatedValue.trim() !== "" ? Number(estimatedValue) : null,
       });
       reset();
       onClose();
@@ -148,16 +141,28 @@ export function AddStockDialog({
             />
           </div>
 
-          {showEstimatedValue && (
-            <div className="flex items-center justify-between rounded-lg border bg-slate-100 px-3 py-2.5 dark:border-zinc-700 dark:bg-zinc-800/60">
-              <span className="text-sm text-muted-foreground">
-                Estimated Value
+          <div>
+            <label className="mb-1 block text-sm font-medium">
+              Estimated Value
+            </label>
+            <div className="relative">
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground"
+              >
+                ₹
               </span>
-              <span className="text-sm font-bold text-foreground">
-                {formatEstimatedValue(estimatedValue)}
-              </span>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={estimatedValue}
+                onChange={(e) => setEstimatedValue(e.target.value)}
+                placeholder="Enter estimated value"
+                className="w-full appearance-none rounded-lg border bg-white py-2 pl-7 pr-3 text-right text-sm tabular-nums dark:border-zinc-700 dark:bg-zinc-800 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              />
             </div>
-          )}
+          </div>
         </div>
 
         {/* Footer */}
