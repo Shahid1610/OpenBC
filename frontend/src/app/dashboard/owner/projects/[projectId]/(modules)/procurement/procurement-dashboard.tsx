@@ -9,12 +9,12 @@ import {
   IconCheck,
   IconX,
   IconFileText,
-  IconTruckDelivery,
-  IconReceipt,
   IconUsers,
   IconChecklist,
-  IconCategory,
   IconLoader2,
+  IconPackage,
+  IconPencil,
+  IconTrash,
 } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,19 +28,38 @@ import { VendorInvoiceDialog } from "./vendor-invoice-dialog";
 import { VendorCreateDialog } from "./vendor-create-dialog";
 import { MaterialCreateDialog } from "./material-create-dialog";
 import { MaterialRequestViewDialog } from "./procurement-view-dialog";
+import { RfqViewDialog } from "./rfq-view-dialog";
+import { VendorDetailDialog } from "./vendor-detail-dialog";
+import { MaterialEditDialog } from "./material-edit-dialog";
 import {
   approveMaterialRequestAction,
   rejectMaterialRequestAction,
   getRfqByIdAction,
+  deleteMaterialAction,
 } from "./actions";
 import type {
   ProcurementData,
   Rfq,
   PurchaseOrder,
-  VendorInvoice,
+  Vendor,
+  Material,
   MaterialRequest,
   GoodsReceiptNote,
+  PoGrnStatus,
+  PoInvoiceStatus,
 } from "./types";
+
+const grnBadgeVariant: Record<PoGrnStatus, "default" | "secondary" | "outline"> = {
+  not_received: "outline",
+  partially_received: "secondary",
+  received: "default",
+};
+
+const invoiceBadgeVariant: Record<PoInvoiceStatus, "default" | "secondary" | "outline"> = {
+  unpaid: "outline",
+  partially_paid: "secondary",
+  paid: "default",
+};
 
 export function ProcurementDashboard({
   projectId,
@@ -57,7 +76,7 @@ export function ProcurementDashboard({
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<
-    "requests" | "rfqs" | "pos" | "grns" | "invoices" | "vendors" | "materials"
+    "requests" | "rfqs" | "pos" | "vendors" | "materials"
   >("requests");
 
   // Search & Filter
@@ -71,16 +90,22 @@ export function ProcurementDashboard({
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [vendorDialogOpen, setVendorDialogOpen] = useState(false);
   const [materialDialogOpen, setMaterialDialogOpen] = useState(false);
+  const [materialEditOpen, setMaterialEditOpen] = useState(false);
+  const [selectedMaterial, setSelectedMaterial] = useState<Material | null>(null);
+  const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
   const [mrViewDialogOpen, setMrViewDialogOpen] = useState(false);
+  const [rfqViewDialogOpen, setRfqViewDialogOpen] = useState(false);
+  const [vendorDetailOpen, setVendorDetailOpen] = useState(false);
 
   // Selected entities for manage/view dialogs
   const [selectedRfq, setSelectedRfq] = useState<Rfq | null>(null);
   const [selectedPo, setSelectedPo] = useState<PurchaseOrder | null>(null);
-  const [selectedInvoice, setSelectedInvoice] = useState<VendorInvoice | null>(null);
+  const [selectedVendor, setSelectedVendor] = useState<Vendor | null>(null);
+  const [initialPoIdForInvoice, setInitialPoIdForInvoice] = useState<string | null>(null);
+  const [selectedRfqForView, setSelectedRfqForView] = useState<Rfq | null>(null);
   const [selectedMrForView, setSelectedMrForView] = useState<MaterialRequest | null>(null);
   const [initialPoIdForGrn, setInitialPoIdForGrn] = useState<string | null>(null);
   const [selectedGrnForView, setSelectedGrnForView] = useState<GoodsReceiptNote | null>(null);
-  const [activeMrIdForPo, setActiveMrIdForPo] = useState<string | null>(null);
   const [activeMrIdForRfq, setActiveMrIdForRfq] = useState<string | null>(null);
 
   // Approval & Rejection dialog states
@@ -126,6 +151,21 @@ export function ProcurementDashboard({
     }
   }
 
+  async function handleDeleteMaterial(m: Material) {
+    if (!confirm(`Delete "${m.name}" (${m.item_code})? It will be archived and hidden from new Material Requests.`)) {
+      return;
+    }
+    try {
+      setDeletingMaterialId(m.id);
+      await deleteMaterialAction(projectId, m.id);
+      router.refresh();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Failed to delete material");
+    } finally {
+      setDeletingMaterialId(null);
+    }
+  }
+
   const q = searchQuery.toLowerCase().trim();
 
   const filteredRequests = data.materialRequests.filter((mr) => {
@@ -153,23 +193,6 @@ export function ProcurementDashboard({
     );
   });
 
-  const filteredGrns = data.goodsReceiptNotes.filter((grn) => {
-    if (!q) return true;
-    return (
-      (grn.grn_number && grn.grn_number.toLowerCase().includes(q)) ||
-      (grn.purchase_order?.po_number && grn.purchase_order.po_number.toLowerCase().includes(q)) ||
-      (grn.notes && grn.notes.toLowerCase().includes(q))
-    );
-  });
-
-  const filteredInvoices = data.vendorInvoices.filter((vi) => {
-    if (!q) return true;
-    return (
-      (vi.invoice_number && vi.invoice_number.toLowerCase().includes(q)) ||
-      (vi.vendor?.name && vi.vendor.name.toLowerCase().includes(q))
-    );
-  });
-
   const filteredVendors = data.vendors.filter((v) => {
     if (!q) return true;
     return (
@@ -183,9 +206,9 @@ export function ProcurementDashboard({
     if (!q) return true;
     return (
       m.name.toLowerCase().includes(q) ||
-      m.item_code.toLowerCase().includes(q) ||
+      (m.item_code && m.item_code.toLowerCase().includes(q)) ||
       (m.category && m.category.toLowerCase().includes(q)) ||
-      (m.description && m.description.toLowerCase().includes(q))
+      (m.preferred_vendor?.name && m.preferred_vendor.name.toLowerCase().includes(q))
     );
   });
 
@@ -233,30 +256,6 @@ export function ProcurementDashboard({
             <IconFileText className="h-4 w-4" />
             New RFQ
           </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setSelectedPo(null);
-              setActiveMrIdForPo(null);
-              setPoDialogOpen(true);
-            }}
-            className="gap-1.5"
-          >
-            <IconBox className="h-4 w-4" />
-            Issue PO
-          </Button>
-
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => setGrnDialogOpen(true)}
-            className="gap-1.5"
-          >
-            <IconTruckDelivery className="h-4 w-4" />
-            Receive GRN
-          </Button>
         </div>
       </div>
 
@@ -298,9 +297,9 @@ export function ProcurementDashboard({
           </CardContent>
         </Card>
 
-        <Card className="cursor-pointer hover:border-primary/50 transition-colors" onClick={() => setActiveTab("invoices")}>
+        <Card className="cursor-pointer hover:border-primary/50 transition-colors" onClick={() => setActiveTab("pos")}>
           <CardHeader className="p-4 pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground uppercase">Pending Invoices</CardTitle>
+            <CardTitle className="text-xs font-medium text-muted-foreground uppercase">Vendor Payables</CardTitle>
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className="text-2xl font-bold">
@@ -310,7 +309,7 @@ export function ProcurementDashboard({
                 .toLocaleString("en-IN", { maximumFractionDigits: 0 })}
             </div>
             <p className="text-xs text-muted-foreground">
-              {data.vendorInvoices.filter((v) => v.status !== "paid").length} unpaid invoices
+              {data.vendorInvoices.filter((v) => v.status !== "paid").length} unpaid across POs
             </p>
           </CardContent>
         </Card>
@@ -319,14 +318,12 @@ export function ProcurementDashboard({
       {/* 3. Tab Navigation & Search Bar */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b pb-3 dark:border-zinc-800">
         <div className="flex flex-wrap gap-1">
-          {[
+{[
             { key: "requests", label: "Material Requests", icon: IconChecklist, count: data.materialRequests.length },
-            { key: "rfqs", label: "RFQs", icon: IconFileText, count: data.rfqs.length },
+            { key: "rfqs", label: "RFQ & Sourcing", icon: IconFileText, count: data.rfqs.length },
             { key: "pos", label: "Purchase Orders", icon: IconBox, count: data.purchaseOrders.length },
-            { key: "grns", label: "Goods Receipts (GRN)", icon: IconTruckDelivery, count: data.goodsReceiptNotes.length },
-            { key: "invoices", label: "Vendor Invoices", icon: IconReceipt, count: data.vendorInvoices.length },
-            { key: "vendors", label: "Vendors Directory", icon: IconUsers, count: data.vendors.length },
-            { key: "materials", label: "Materials Catalog", icon: IconCategory, count: data.materials.length },
+            { key: "materials", label: "Materials", icon: IconPackage, count: data.materials.length },
+            { key: "vendors", label: "Vendors", icon: IconUsers, count: data.vendors.length },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.key;
@@ -374,7 +371,7 @@ export function ProcurementDashboard({
               <p className="text-xs text-muted-foreground mt-1">Click &quot;Raise Request&quot; to start.</p>
             </Card>
           ) : (
-            <div className="rounded-lg border overflow-hidden dark:border-zinc-800">
+            <div className="rounded-lg border overflow-x-auto dark:border-zinc-800">
               <table className="w-full text-xs">
                 <thead className="bg-muted/50 border-b dark:border-zinc-800">
                   <tr>
@@ -437,7 +434,7 @@ export function ProcurementDashboard({
                         </Badge>
                       </td>
                       <td className="p-3 text-muted-foreground">
-                        {mr.required_by ? new Date(mr.required_by).toLocaleDateString() : "—"}
+                        {mr.required_by ? new Date(mr.required_by).toISOString().split('T')[0] : "—"}
                       </td>
                       <td className="p-3">
                         <Badge
@@ -462,7 +459,7 @@ export function ProcurementDashboard({
                         </Badge>
                       </td>
                       <td className="p-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
                           <Button
                             size="sm"
                             variant="ghost"
@@ -500,22 +497,7 @@ export function ProcurementDashboard({
                             </>
                           )}
 
-                          {mr.status === "approved" && mr.procurement_path === "simple_purchase" && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setActiveMrIdForPo(mr.id);
-                                setSelectedPo(null);
-                                setPoDialogOpen(true);
-                              }}
-                              className="h-7 text-xs text-blue-600 gap-1"
-                            >
-                              <IconBox className="h-3.5 w-3.5" /> Convert to PO
-                            </Button>
-                          )}
-
-                          {mr.status === "approved" && mr.procurement_path === "full_sourcing" && (
+                          {mr.status === "approved" && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -566,14 +548,13 @@ export function ProcurementDashboard({
               <p className="text-xs text-muted-foreground mt-1">Click &quot;New RFQ&quot; to solicit quotes from suppliers.</p>
             </Card>
           ) : (
-            <div className="rounded-lg border overflow-hidden dark:border-zinc-800">
+            <div className="rounded-lg border overflow-x-auto dark:border-zinc-800">
               <table className="w-full text-xs">
                 <thead className="bg-muted/50 border-b dark:border-zinc-800">
                   <tr>
                     <th className="p-3 text-left">RFQ #</th>
                     <th className="p-3 text-left">Title</th>
                     <th className="p-3 text-left">Due Date</th>
-                    <th className="p-3 text-left">Invited Vendors</th>
                     <th className="p-3 text-left">Quotes Received</th>
                     <th className="p-3 text-left">Status</th>
                     <th className="p-3 text-right">Actions</th>
@@ -586,9 +567,6 @@ export function ProcurementDashboard({
                       <td className="p-3 font-medium">{rfq.title}</td>
                       <td className="p-3 text-muted-foreground">
                         {rfq.quote_due_date ? new Date(rfq.quote_due_date).toLocaleDateString() : "—"}
-                      </td>
-                      <td className="p-3">
-                        {(rfq.invitations || []).length} invited
                       </td>
                       <td className="p-3">
                         {(rfq.quotes || []).length} quotes
@@ -608,17 +586,30 @@ export function ProcurementDashboard({
                         </Badge>
                       </td>
                       <td className="p-3 text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => {
-                            setSelectedRfq(rfq);
-                            setRfqDialogOpen(true);
-                          }}
-                          className="h-7 text-xs"
-                        >
-                          {rfq.status === "awarded" ? "View Details" : "Manage & Award"}
-                        </Button>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setSelectedRfqForView(rfq);
+                              setRfqViewDialogOpen(true);
+                            }}
+                            className="h-7 text-xs gap-1"
+                          >
+                            <IconFileText className="h-3.5 w-3.5" /> View / PDF
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setSelectedRfq(rfq);
+                              setRfqDialogOpen(true);
+                            }}
+                            className="h-7 text-xs"
+                          >
+                            {rfq.status === "awarded" ? "View Details" : rfq.material_request?.procurement_path === "simple_purchase" ? "Manage" : "Manage & Award"}
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -636,10 +627,10 @@ export function ProcurementDashboard({
             <Card className="p-8 text-center text-muted-foreground">
               <IconBox className="mx-auto h-8 w-8 mb-2 opacity-50" />
               <p className="text-sm font-medium">No Purchase Orders issued yet.</p>
-              <p className="text-xs text-muted-foreground mt-1">Click &quot;Issue PO&quot; to generate a direct purchase order.</p>
+              <p className="text-xs text-muted-foreground mt-1">Approved Simple Purchase requests can be converted into a Purchase Order from the &quot;Material Requests&quot; tab.</p>
             </Card>
           ) : (
-            <div className="rounded-lg border overflow-hidden dark:border-zinc-800">
+            <div className="rounded-lg border overflow-x-auto dark:border-zinc-800">
               <table className="w-full text-xs">
                 <thead className="bg-muted/50 border-b dark:border-zinc-800">
                   <tr>
@@ -648,7 +639,8 @@ export function ProcurementDashboard({
                     <th className="p-3 text-left">Source</th>
                     <th className="p-3 text-left">Expected Delivery</th>
                     <th className="p-3 text-right">Total Amount (₹)</th>
-                    <th className="p-3 text-left">Status</th>
+                    <th className="p-3 text-left">Goods (GRN)</th>
+                    <th className="p-3 text-left">Invoice</th>
                     <th className="p-3 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -669,214 +661,109 @@ export function ProcurementDashboard({
                         ₹{Number(po.total_amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </td>
                       <td className="p-3">
-                        <Badge
-                          variant={
-                            po.status === "delivered"
-                              ? "default"
-                              : po.status === "in_transit"
-                              ? "secondary"
-                              : po.status === "cancelled"
-                              ? "destructive"
-                              : "outline"
-                          }
-                          className="capitalize text-[10px]"
-                        >
-                          {po.status}
+                        <Badge variant={grnBadgeVariant[po.grn_status]} className="capitalize text-[10px]">
+                          {po.grn_status.replace("_", " ")}
                         </Badge>
                       </td>
-                      <td className="p-3 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setSelectedPo(po);
-                              setPoDialogOpen(true);
-                            }}
-                            className="h-7 text-xs"
-                          >
-                            View
-                          </Button>
-                          {po.status !== "delivered" && po.status !== "cancelled" && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setInitialPoIdForGrn(po.id);
-                                setSelectedGrnForView(null);
-                                setGrnDialogOpen(true);
-                              }}
-                              className="h-7 text-xs text-emerald-600 gap-1"
-                            >
-                              <IconTruckDelivery className="h-3.5 w-3.5" /> + GRN
-                            </Button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 4: Goods Receipt Notes (GRN) */}
-      {activeTab === "grns" && (
-        <div className="space-y-3">
-          {data.goodsReceiptNotes.length === 0 ? (
-            <Card className="p-8 text-center text-muted-foreground">
-              <IconTruckDelivery className="mx-auto h-8 w-8 mb-2 opacity-50" />
-              <p className="text-sm font-medium">No Goods Receipt Notes recorded yet.</p>
-              <p className="text-xs text-muted-foreground mt-1">Receive physical deliveries against active POs.</p>
-            </Card>
-          ) : (
-            <div className="rounded-lg border overflow-hidden dark:border-zinc-800">
-              <table className="w-full text-xs">
-                <thead className="bg-muted/50 border-b dark:border-zinc-800">
-                  <tr>
-                    <th className="p-3 text-left">GRN #</th>
-                    <th className="p-3 text-left">PO Reference</th>
-                    <th className="p-3 text-left">Received Date</th>
-                    <th className="p-3 text-left">Items Breakdown (Good vs Damaged)</th>
-                    <th className="p-3 text-left">Status</th>
-                    <th className="p-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredGrns.map((grn) => (
-                    <tr key={grn.id} className="hover:bg-muted/20">
-                      <td className="p-3 font-semibold">{grn.grn_number || "GRN-Pending"}</td>
-                      <td className="p-3 font-medium">
-                        {grn.purchase_order?.po_number || "PO"}
-                      </td>
-                      <td className="p-3 text-muted-foreground">
-                        {new Date(grn.received_date).toLocaleDateString()}
-                      </td>
                       <td className="p-3">
-                        <div className="space-y-1">
-                          {(grn.items || []).map((it) => (
-                            <div key={it.id} className="flex items-center gap-2">
-                              <span className="font-medium">{it.po_item?.material?.name || "Item"}:</span>
-                              <span className="text-emerald-600 font-semibold">{it.good_quantity} Good</span>
-                              {Number(it.damaged_quantity) > 0 && (
-                                <span className="text-destructive font-semibold">
-                                  ({it.damaged_quantity} Damaged)
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="p-3">
-                        <Badge variant="outline" className="capitalize text-[10px]">
-                          {grn.status}
-                        </Badge>
-                      </td>
-                      <td className="p-3 text-right">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setSelectedGrnForView(grn);
-                            setInitialPoIdForGrn(null);
-                            setGrnDialogOpen(true);
-                          }}
-                          className="h-7 text-xs gap-1"
-                        >
-                          <IconFileText className="h-3.5 w-3.5" /> View / Print
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 5: Vendor Invoices */}
-      {activeTab === "invoices" && (
-        <div className="space-y-3">
-          <div className="flex justify-between items-center">
-            <p className="text-xs text-muted-foreground">Invoices billed against project Purchase Orders</p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setSelectedInvoice(null);
-                setInvoiceDialogOpen(true);
-              }}
-              className="h-8 gap-1 text-xs"
-            >
-              <IconPlus className="h-3.5 w-3.5" />
-              Record Invoice
-            </Button>
-          </div>
-
-          {data.vendorInvoices.length === 0 ? (
-            <Card className="p-8 text-center text-muted-foreground">
-              <IconReceipt className="mx-auto h-8 w-8 mb-2 opacity-50" />
-              <p className="text-sm font-medium">No vendor invoices recorded yet.</p>
-            </Card>
-          ) : (
-            <div className="rounded-lg border overflow-hidden dark:border-zinc-800">
-              <table className="w-full text-xs">
-                <thead className="bg-muted/50 border-b dark:border-zinc-800">
-                  <tr>
-                    <th className="p-3 text-left">Invoice #</th>
-                    <th className="p-3 text-left">Vendor</th>
-                    <th className="p-3 text-left">PO #</th>
-                    <th className="p-3 text-left">Invoice Date</th>
-                    <th className="p-3 text-right">Amount (₹)</th>
-                    <th className="p-3 text-right">Paid (₹)</th>
-                    <th className="p-3 text-right">Outstanding (₹)</th>
-                    <th className="p-3 text-left">Status</th>
-                    <th className="p-3 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredInvoices.map((vi) => (
-                    <tr key={vi.id} className="hover:bg-muted/20">
-                      <td className="p-3 font-semibold">{vi.invoice_number}</td>
-                      <td className="p-3 font-medium">{vi.vendor?.name || "Vendor"}</td>
-                      <td className="p-3 text-muted-foreground">{vi.purchase_order?.po_number || "PO"}</td>
-                      <td className="p-3 text-muted-foreground">
-                        {new Date(vi.invoice_date).toLocaleDateString()}
-                      </td>
-                      <td className="p-3 text-right font-medium">₹{Number(vi.amount).toFixed(2)}</td>
-                      <td className="p-3 text-right text-emerald-600 font-medium">₹{Number(vi.paid_amount).toFixed(2)}</td>
-                      <td className="p-3 text-right text-destructive font-bold">
-                        ₹{Number(vi.outstanding_amount).toFixed(2)}
-                      </td>
-                      <td className="p-3">
-                        <Badge
-                          variant={
-                            vi.status === "paid"
-                              ? "default"
-                              : vi.status === "overdue"
-                              ? "destructive"
-                              : "secondary"
-                          }
-                          className="capitalize text-[10px]"
-                        >
-                          {vi.status}
+                        <Badge variant={invoiceBadgeVariant[po.invoice_status]} className="capitalize text-[10px]">
+                          {po.invoice_status.replace("_", " ")}
                         </Badge>
                       </td>
                       <td className="p-3 text-right">
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => {
-                            setSelectedInvoice(vi);
-                            setInvoiceDialogOpen(true);
-                          }}
-                          className="h-7 text-xs"
+                          onClick={() => { setSelectedPo(po); setPoDialogOpen(true); }}
+                          className="h-7 text-xs gap-1"
                         >
-                          Update Payment
+                          <IconFileText className="h-3.5 w-3.5" /> Open
                         </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: Materials Catalog */}
+      {activeTab === "materials" && (
+        <div className="space-y-3">
+          <div className="flex justify-between items-center">
+            <p className="text-xs text-muted-foreground">Reusable materials available across all project Material Requests</p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setMaterialDialogOpen(true)}
+              className="h-8 gap-1 text-xs"
+            >
+              <IconPlus className="h-3.5 w-3.5" />
+              Add Material
+            </Button>
+          </div>
+
+          {filteredMaterials.length === 0 ? (
+            <Card className="p-8 text-center text-muted-foreground">
+              <IconPackage className="mx-auto h-8 w-8 mb-2 opacity-50" />
+              <p className="text-sm font-medium">No materials found.</p>
+            </Card>
+          ) : (
+            <div className="rounded-lg border overflow-x-auto dark:border-zinc-800">
+              <table className="w-full text-xs">
+                <thead className="bg-muted/50 border-b dark:border-zinc-800">
+                  <tr>
+                    <th className="p-3 text-left">Material</th>
+                    <th className="p-3 text-left">Code</th>
+                    <th className="p-3 text-left">Category</th>
+                    <th className="p-3 text-left">Unit</th>
+                    <th className="p-3 text-left">Preferred Vendor</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y dark:divide-zinc-800">
+                  {filteredMaterials.map((m) => (
+                    <tr key={m.id} className="hover:bg-muted/20">
+                      <td className="p-3 font-semibold text-foreground">{m.name}</td>
+                      <td className="p-3 font-mono text-[11px] text-muted-foreground">{m.item_code}</td>
+                      <td className="p-3">
+                        <Badge variant="outline" className="text-[10px]">{m.category || "General Construction"}</Badge>
+                      </td>
+                      <td className="p-3 text-muted-foreground">{m.unit_of_measure}</td>
+                      <td className="p-3 text-muted-foreground">
+                        {m.preferred_vendor?.name ? (
+                          <span>
+                            {m.preferred_vendor.name}
+                            <span className="text-emerald-600 dark:text-emerald-500"> (preferred)</span>
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="p-3 text-right">
+                        <div className="flex justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => { setSelectedMaterial(m); setMaterialEditOpen(true); }}
+                            className="h-7 text-xs gap-1"
+                          >
+                            <IconPencil className="h-3 w-3" />
+                            Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleDeleteMaterial(m)}
+                            disabled={deletingMaterialId === m.id}
+                            className="h-7 text-xs gap-1 text-destructive border-destructive/40 hover:text-destructive hover:bg-destructive/10"
+                          >
+                            {deletingMaterialId === m.id ? <IconLoader2 className="h-3 w-3 animate-spin" /> : <IconTrash className="h-3 w-3" />}
+                            Delete
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -909,7 +796,7 @@ export function ProcurementDashboard({
               <p className="text-sm font-medium">No vendors registered yet.</p>
             </Card>
           ) : (
-            <div className="rounded-lg border overflow-hidden dark:border-zinc-800">
+            <div className="rounded-lg border overflow-x-auto dark:border-zinc-800">
               <table className="w-full text-xs">
                 <thead className="bg-muted/50 border-b dark:border-zinc-800">
                   <tr>
@@ -920,6 +807,7 @@ export function ProcurementDashboard({
                     <th className="p-3 text-left">GSTIN</th>
                     <th className="p-3 text-center">Open POs</th>
                     <th className="p-3 text-right">Total Business (₹)</th>
+                    <th className="p-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y dark:divide-zinc-800">
@@ -944,74 +832,18 @@ export function ProcurementDashboard({
                       <td className="p-3 text-right font-bold text-foreground">
                         ₹{(v.business_volume || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                       </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 7: Materials Catalog */}
-      {activeTab === "materials" && (
-        <div className="space-y-3">
-          <div className="flex justify-between items-center">
-            <div>
-              <p className="text-xs text-muted-foreground">Standard reusable construction materials catalog</p>
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setMaterialDialogOpen(true)}
-              className="h-8 gap-1 text-xs"
-            >
-              <IconPlus className="h-3.5 w-3.5" />
-              Add Material
-            </Button>
-          </div>
-
-          {data.materials.length === 0 ? (
-            <Card className="p-8 text-center text-muted-foreground">
-              <IconCategory className="mx-auto h-8 w-8 mb-2 opacity-50" />
-              <p className="text-sm font-medium">No materials in catalog yet.</p>
-              <p className="text-xs text-muted-foreground mt-1">Click &quot;Add Material&quot; to create reusable materials.</p>
-            </Card>
-          ) : (
-            <div className="rounded-lg border overflow-hidden dark:border-zinc-800">
-              <table className="w-full text-xs">
-                <thead className="bg-muted/50 border-b dark:border-zinc-800">
-                  <tr>
-                    <th className="p-3 text-left">Item Code</th>
-                    <th className="p-3 text-left">Material Name</th>
-                    <th className="p-3 text-left">Category</th>
-                    <th className="p-3 text-left">Unit of Measure</th>
-                    <th className="p-3 text-right">Std Unit Cost (₹)</th>
-                    <th className="p-3 text-left">Description</th>
-                    <th className="p-3 text-center">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredMaterials.map((m) => (
-                    <tr key={m.id} className="hover:bg-muted/20">
-                      <td className="p-3 font-mono font-semibold text-foreground">{m.item_code}</td>
-                      <td className="p-3 font-medium text-foreground">{m.name}</td>
-                      <td className="p-3">
-                        <Badge variant="outline" className="text-[10px]">
-                          {m.category || "General"}
-                        </Badge>
-                      </td>
-                      <td className="p-3 font-medium text-muted-foreground">{m.unit_of_measure}</td>
-                      <td className="p-3 text-right font-semibold">
-                        {m.standard_unit_cost != null ? `₹${Number(m.standard_unit_cost).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "—"}
-                      </td>
-                      <td className="p-3 text-muted-foreground max-w-xs truncate">
-                        {m.description || "—"}
-                      </td>
-                      <td className="p-3 text-center">
-                        <Badge variant={m.is_active ? "secondary" : "outline"} className="text-[10px]">
-                          {m.is_active ? "Active" : "Inactive"}
-                        </Badge>
+                      <td className="p-3 text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setSelectedVendor(v);
+                            setVendorDetailOpen(true);
+                          }}
+                          className="h-7 text-xs"
+                        >
+                          View Details
+                        </Button>
                       </td>
                     </tr>
                   ))}
@@ -1029,12 +861,6 @@ export function ProcurementDashboard({
         projectId={projectId}
         materials={data.materials}
         vendors={data.vendors}
-        onPoCreated={(poId) => {
-          setRequestDialogOpen(false);
-          const newPo = data.purchaseOrders.find((p) => p.id === poId);
-          setSelectedPo(newPo || null);
-          setPoDialogOpen(true);
-        }}
         onRfqCreated={async (rfqId) => {
           setRequestDialogOpen(false);
           const found = data.rfqs.find((r) => r.id === rfqId);
@@ -1063,6 +889,35 @@ export function ProcurementDashboard({
         open={materialDialogOpen}
         onOpenChange={setMaterialDialogOpen}
         projectId={projectId}
+        vendors={data.vendors}
+        onCreated={() => router.refresh()}
+      />
+
+      <MaterialEditDialog
+        key={selectedMaterial?.id || "material-edit-closed"}
+        open={materialEditOpen}
+        onOpenChange={setMaterialEditOpen}
+        projectId={projectId}
+        material={selectedMaterial}
+        vendors={data.vendors}
+        onUpdated={() => router.refresh()}
+      />
+
+      <RfqViewDialog
+        open={rfqViewDialogOpen}
+        onOpenChange={setRfqViewDialogOpen}
+        projectId={projectId}
+        projectName={projectName}
+        rfq={selectedRfqForView}
+      />
+
+      <VendorDetailDialog
+        open={vendorDetailOpen}
+        onOpenChange={setVendorDetailOpen}
+        vendor={selectedVendor}
+        purchaseOrders={data.purchaseOrders}
+        rfqs={data.rfqs}
+        invoices={data.vendorInvoices}
       />
 
       <RfqDialog
@@ -1082,17 +937,19 @@ export function ProcurementDashboard({
         open={poDialogOpen}
         onOpenChange={setPoDialogOpen}
         projectId={projectId}
-        projectName={projectName}
-        materials={data.materials}
-        vendors={data.vendors}
         selectedPo={selectedPo}
-        materialRequestId={activeMrIdForPo}
         grns={data.goodsReceiptNotes}
+        invoices={data.vendorInvoices}
         onAddGrn={(poId) => {
           setPoDialogOpen(false);
           setInitialPoIdForGrn(poId);
           setSelectedGrnForView(null);
           setGrnDialogOpen(true);
+        }}
+        onAddInvoice={(poId) => {
+          setPoDialogOpen(false);
+          setInitialPoIdForInvoice(poId);
+          setInvoiceDialogOpen(true);
         }}
       />
 
@@ -1108,6 +965,7 @@ export function ProcurementDashboard({
         projectId={projectId}
         projectName={projectName}
         purchaseOrders={data.purchaseOrders}
+        goodsReceipts={data.goodsReceiptNotes}
         initialPoId={initialPoIdForGrn}
         selectedGrn={selectedGrnForView}
       />
@@ -1117,7 +975,8 @@ export function ProcurementDashboard({
         onOpenChange={setInvoiceDialogOpen}
         projectId={projectId}
         purchaseOrders={data.purchaseOrders}
-        selectedInvoice={selectedInvoice}
+        initialPoId={initialPoIdForInvoice}
+        invoices={data.vendorInvoices}
       />
 
       <VendorCreateDialog
