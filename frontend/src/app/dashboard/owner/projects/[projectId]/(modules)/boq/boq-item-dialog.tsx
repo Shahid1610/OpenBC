@@ -1,297 +1,530 @@
 "use client";
 
-import { useState } from "react";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { useState, useEffect } from "react";
+import { IconX, IconTag, IconPackage, IconAlertTriangle } from "@tabler/icons-react";
+import type { BoqItem, BoqItemType, BoqItemKind } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
-import type { BoqItem, BoqCategory, Material, ProjectPhase } from "./types";
 
-const CATEGORIES: { value: BoqCategory; label: string }[] = [
-  { value: "material", label: "Material" },
-  { value: "equipment", label: "Equipment" },
+const WORK_KINDS: { value: BoqItemKind; label: string }[] = [
   { value: "labour", label: "Labour" },
-  { value: "subcontractor", label: "Subcontractor" },
-  { value: "other", label: "Other" },
+  { value: "equipment_hire", label: "Equipment hire" },
 ];
 
-interface BoqItemDialogProps {
-  isOpen: boolean;
-  onClose: () => void;
-  projectId: string;
-  itemToEdit?: BoqItem | null;
-  materials: Material[];
-  phases: ProjectPhase[];
-  onSuccess?: () => void;
+/* 'work' is valid in the backing enum (legacy rows may still use it) but is no
+   longer selectable in the form, so new "Work done" items default to Labour. */
+const DEFAULT_WORK_KIND: BoqItemKind = WORK_KINDS[0].value;
+
+/* Unit prioritizing per kind — the shared unit list is reused as-is, just
+   reordered so the units that fit each kind are easy to find:
+   Work            -> measurement units (Cum, Sqm, m, Kg, Nos, ...)
+   Labour          -> Day / Month (person-days/months)
+   Equipment hire  -> Day / Hour / Week / Month (time hired) */
+const WORK_UNIT_PRIORITY = [
+  "cum",
+  "cu m",
+  "cu.m",
+  "cu. m",
+  "sqm",
+  "sq m",
+  "sq.m",
+  "sq. m",
+  "m",
+  "mtr",
+  "mtrs",
+  "metre",
+  "meters",
+  "metres",
+  "kg",
+  "ton",
+  "tons",
+  "t",
+  "nos",
+  "no",
+  "sqft",
+  "sq ft",
+  "litre",
+  "litres",
+  "liter",
+  "liters",
+  "l",
+  "pcs",
+  "pc",
+  "piece",
+  "pieces",
+  "bundle",
+  "bundles",
+  "roll",
+  "rolls",
+  "each",
+];
+const LABOUR_UNIT_PRIORITY = ["day", "days", "hour", "hours", "month", "months"];
+const EQUIPMENT_UNIT_PRIORITY = ["day", "days", "hour", "hours", "week", "weeks", "month", "months"];
+
+/* Time units are only ever valid for Labour / Equipment hire kinds — they are
+   filtered OUT of the unit list for Work / Material items and vica-versa. */
+const TIME_UNIT_KEYS = new Set([
+  "day",
+  "days",
+  "hour",
+  "hours",
+  "week",
+  "weeks",
+  "month",
+  "months",
+]);
+
+const TIME_UNIT_LABELS: Record<string, string> = {
+  day: "Days",
+  days: "Days",
+  hour: "Hours",
+  hours: "Hours",
+  week: "Weeks",
+  weeks: "Weeks",
+  month: "Months",
+  months: "Months",
+};
+
+function normalizeUnit(u: string): string {
+  return u.trim().toLowerCase().replace(/[.\s]+/g, " ");
 }
 
-function BoqItemDialogContent({
-  onClose,
+function prioritizedUnits(units: string[], priority: string[]): string[] {
+  const normalizedPriority = priority.map(normalizeUnit);
+  const matched = units.filter((u) => normalizedPriority.includes(normalizeUnit(u)));
+  const rest = units.filter((u) => !normalizedPriority.includes(normalizeUnit(u)));
+  return [...matched, ...rest];
+}
+
+function formatInr(value: number): string {
+  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)}Cr`;
+  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(1)}L`;
+  return `₹${Math.round(value).toLocaleString("en-IN")}`;
+}
+
+interface BoqItemDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  projectId: string;
+  sectionId: string;
+  sectionName: string;
+  mode: "add" | "edit";
+  item?: BoqItem | null;
+  units: string[];
+  /* sectionBudget = the section's agreed amount (client price);
+     currentItemsTotal = sum of agreed amounts of the items already in it. */
+  sectionBudget: number;
+  currentItemsTotal: number;
+  onSuccess: () => void;
+}
+
+export function BoqItemDialog({
+  open,
+  onOpenChange,
   projectId,
-  itemToEdit,
-  materials,
-  phases,
+  sectionId,
+  sectionName,
+  mode,
+  item,
+  units,
+  sectionBudget,
+  currentItemsTotal,
   onSuccess,
-}: Omit<BoqItemDialogProps, "isOpen">) {
-  const [description, setDescription] = useState(itemToEdit?.description ?? "");
-  const [unit, setUnit] = useState(itemToEdit?.unit ?? "");
-  const [agreedQuantity, setAgreedQuantity] = useState(
-    itemToEdit ? itemToEdit.agreed_quantity.toString() : ""
+}: BoqItemDialogProps) {
+  const [itemType, setItemType] = useState<BoqItemType>(
+    item?.item_type ?? "work"
   );
-  const [rate, setRate] = useState(itemToEdit ? itemToEdit.rate.toString() : "");
-  const [category, setCategory] = useState<BoqCategory>(itemToEdit?.category ?? "material");
-  const [materialId, setMaterialId] = useState(itemToEdit?.material_id ?? "");
-  const [phaseId, setPhaseId] = useState(itemToEdit?.phase_id ?? "");
-  const [loading, setLoading] = useState(false);
+  const [kind, setKind] = useState<BoqItemKind>(
+    item?.kind ?? DEFAULT_WORK_KIND
+  );
+  const [description, setDescription] = useState(item?.description ?? "");
+  const [unit, setUnit] = useState(item?.unit ?? "");
+  const [agreedQty, setAgreedQty] = useState<string>(
+    item?.agreed_quantity?.toString() ?? ""
+  );
+  const [rate, setRate] = useState<string>(item?.rate?.toString() ?? "");
+
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showBudgetWarning, setShowBudgetWarning] = useState(false);
+  const [budgetAccepted, setBudgetAccepted] = useState(false);
 
-  const parsedQty = parseFloat(agreedQuantity) || 0;
-  const parsedRate = parseFloat(rate) || 0;
-  const calculatedAmount = parsedQty * parsedRate;
+  useEffect(() => {
+    if (open) {
+      setItemType(item?.item_type ?? "work");
+      setKind(item?.kind ?? DEFAULT_WORK_KIND);
+      setDescription(item?.description ?? "");
+      setUnit(item?.unit ?? "");
+      setAgreedQty(item?.agreed_quantity?.toString() ?? "");
+      setRate(item?.rate?.toString() ?? "");
+      setError(null);
+      setShowBudgetWarning(false);
+      setBudgetAccepted(false);
+    }
+  }, [open, item]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
+  /* Reset kind when item_type changes — material items always have
+     kind = 'material' ('consumable' was removed from the backing enum,
+     so there is nothing to choose between for material rows). */
+  useEffect(() => {
+    if (itemType === "material") {
+      setKind("material");
+    } else if (kind !== "work" && !WORK_KINDS.some((k) => k.value === kind)) {
+      /* 'work' is preserved silently when editing a legacy row so an edit
+         doesn't silently rewrite its kind to Labour; it just shows no chip. */
+      setKind(DEFAULT_WORK_KIND);
+    }
+  }, [itemType, kind]);
+  if (!open) return null;
 
+  const parsedQty = parseFloat(agreedQty);
+  const parsedRate = parseFloat(rate);
+  const lineAmount =
+    !isNaN(parsedQty) && parsedQty > 0 && !isNaN(parsedRate)
+      ? parsedQty * parsedRate
+      : 0;
+
+  /* Per-kind unit list — the shared list is FILTERED, not just reordered:
+     Labour / Equipment hire only get time units (Day/Hour/Week/Month),
+     Work / Material only get measurement units (Kg, Cum, Nos, ...). No
+     "kg" or "bricks" on a labour item, no "Day" on a material item. */
+  const isTimeKind = kind === "labour" || kind === "equipment_hire";
+  const kindFilteredUnits = isTimeKind
+    ? units.filter((u) => TIME_UNIT_KEYS.has(normalizeUnit(u)))
+    : units.filter((u) => !TIME_UNIT_KEYS.has(normalizeUnit(u)));
+  const unitOptions = isTimeKind
+    ? prioritizedUnits(
+        kindFilteredUnits,
+        kind === "labour" ? LABOUR_UNIT_PRIORITY : EQUIPMENT_UNIT_PRIORITY
+      )
+    : prioritizedUnits(kindFilteredUnits, WORK_UNIT_PRIORITY);
+
+  /* Agreed-quantity placeholder adapts to the selected unit for every work
+     type kind — Labour ("Days of labour"), Equipment hire ("Days hired"),
+     Work with a time unit ("Days of work"); measurement units keep "0". */
+  const normalizedSelectedUnit = normalizeUnit(unit);
+  const timeUnitLabel = TIME_UNIT_LABELS[normalizedSelectedUnit];
+  const quantityPlaceholder =
+    itemType === "material" || !timeUnitLabel
+      ? "0"
+      : kind === "labour"
+        ? `${timeUnitLabel} of labour`
+        : kind === "equipment_hire"
+          ? `${timeUnitLabel} hired`
+          : `${timeUnitLabel} of work`;
+
+  /* Budget check: in edit mode subtract the item's own current amount so we
+     measure the net effect of the change, not the double-counted row. */
+  const existingExcludingEdit =
+    mode === "edit" && item
+      ? Math.max(0, currentItemsTotal - (item.agreed_amount ?? 0))
+      : currentItemsTotal;
+  const projectedTotal = existingExcludingEdit + lineAmount;
+  const exceedsBudget = sectionBudget > 0 && projectedTotal > sectionBudget;
+  const overAmount = projectedTotal - sectionBudget;
+
+  function formatCurrency(v: number): string {
+    return `₹${Math.round(v).toLocaleString("en-IN")}`;
+  }
+
+  async function handleSubmit() {
     if (!description.trim()) {
       setError("Description is required.");
       return;
     }
     if (!unit.trim()) {
-      setError("Unit of measure is required.");
+      setError("Unit is required.");
       return;
     }
-    if (parsedQty <= 0) {
-      setError("Agreed quantity must be greater than 0.");
+    if (isNaN(parsedQty) || parsedQty <= 0) {
+      setError("Agreed quantity must be > 0.");
       return;
     }
-    if (parsedRate < 0) {
-      setError("Rate must be greater than or equal to 0.");
+    if (isNaN(parsedRate) || parsedRate < 0) {
+      setError("Rate must be >= 0.");
       return;
     }
 
-    setLoading(true);
-
-    try {
-      if (itemToEdit) {
-        const res = await updateBoqItem(projectId, itemToEdit.id, {
-          description: description.trim(),
-          unit: unit.trim(),
-          agreed_quantity: parsedQty,
-          rate: parsedRate,
-          category,
-          material_id: materialId || null,
-          phase_id: phaseId || null,
-        });
-
-        if (!res.success) {
-          setError(res.error || "Failed to update BOQ item.");
-          setLoading(false);
-          return;
-        }
-      } else {
-        const res = await createBoqItem(projectId, {
-          description: description.trim(),
-          unit: unit.trim(),
-          agreed_quantity: parsedQty,
-          rate: parsedRate,
-          category,
-          material_id: materialId || null,
-          phase_id: phaseId || null,
-        });
-
-        if (!res.success) {
-          setError(res.error || "Failed to create BOQ item.");
-          setLoading(false);
-          return;
-        }
-      }
-
-      onSuccess?.();
-      onClose();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "An unexpected error occurred.");
-    } finally {
-      setLoading(false);
+    /* Budget-overrun gate: if this item pushes the section past its agreed
+       budget, ask first — default is to NOT proceed. */
+    if (exceedsBudget && !budgetAccepted) {
+      setShowBudgetWarning(true);
+      setError(null);
+      return;
     }
-  };
+
+    setSaving(true);
+    setError(null);
+
+    const payload = {
+      section_id: sectionId,
+      description: description.trim(),
+      unit: unit.trim(),
+      agreed_quantity: parsedQty,
+      rate: parsedRate,
+      item_type: itemType,
+      kind,
+    };
+
+    const result =
+      mode === "add"
+        ? await createBoqItem(projectId, payload)
+        : await updateBoqItem(projectId, item!.id, payload);
+
+    setSaving(false);
+    if (result.success) {
+      onOpenChange(false);
+      onSuccess();
+    } else {
+      setError(result.error ?? "Something went wrong.");
+    }
+  }
+
+  function continueAnyway() {
+    setBudgetAccepted(true);
+    setShowBudgetWarning(false);
+    setError(null);
+    void handleSubmit();
+  }
+
+  const title =
+    mode === "add"
+      ? `Add Line Item — ${sectionName}`
+      : `Edit Item — IT${item?.item_number ?? ""}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <Card className="w-full max-w-lg border shadow-lg dark:border-zinc-800">
-        <CardHeader className="pb-3 border-b dark:border-zinc-800">
-          <div className="flex items-center justify-between">
-            <CardTitle className="text-base font-semibold">
-              {itemToEdit ? `Edit BOQ Item #${itemToEdit.item_number}` : "Add New BOQ Line Item"}
-            </CardTitle>
-            <Button variant="ghost" size="sm" onClick={onClose} disabled={loading} className="h-8 w-8 p-0">
-              ✕
-            </Button>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div
+        className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+        onClick={() => onOpenChange(false)}
+      />
+      <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-lg dark:bg-zinc-900">
+        {/* Header */}
+        <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-white px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <h3 className="text-lg font-semibold">{title}</h3>
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            className="rounded-lg p-1.5 text-muted-foreground transition hover:bg-slate-100 dark:hover:bg-zinc-800"
+          >
+            <IconX className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="px-6 py-5">
+          {/* Item type selector */}
+          <label className="mb-2 block text-sm font-medium">
+            What kind of line item?
+          </label>
+          <div className="mb-5 grid grid-cols-2 gap-3">
+            <TypeCard
+              selected={itemType === "work"}
+              onClick={() => setItemType("work")}
+              icon={<IconTag className="h-5 w-5" />}
+              label="Work done"
+              subtitle="Measurement, labour, equipment hire"
+            />
+            <TypeCard
+              selected={itemType === "material"}
+              onClick={() => setItemType("material")}
+              icon={<IconPackage className="h-5 w-5" />}
+              label="Material used"
+              subtitle="Consumption, used vs remaining"
+            />
           </div>
-        </CardHeader>
 
-        <form onSubmit={handleSubmit}>
-          <CardContent className="space-y-4 pt-4 text-xs">
-            {error && (
-              <div className="rounded-md bg-destructive/10 p-2.5 text-xs text-destructive">
-                {error}
+          {/* Kind selector — only for Work done items; material rows have a
+              single legal kind ('material') so no selector is rendered */}
+          {itemType === "work" && (
+            <>
+              <label className="mb-2 block text-sm font-medium">Kind</label>
+              <div className="mb-5 flex gap-2">
+                {WORK_KINDS.map((k) => (
+                  <button
+                    key={k.value}
+                    type="button"
+                    onClick={() => setKind(k.value)}
+                    className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
+                      kind === k.value
+                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400"
+                        : "bg-slate-100 text-muted-foreground hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700"
+                    }`}
+                  >
+                    {k.label}
+                  </button>
+                ))}
               </div>
-            )}
+            </>
+          )}
 
-            {/* Description */}
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-foreground">
-                Item Description <span className="text-destructive">*</span>
+          {/* Description */}
+          <div className="mb-4">
+            <label className="mb-1.5 block text-sm font-medium">Description</label>
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+              placeholder="e.g. Excavation for foundation"
+            />
+          </div>
+
+          {/* Unit + Agreed Quantity */}
+          <div className="mb-4 grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1.5 block text-sm font-medium">Unit</label>
+              <select
+                value={unit}
+                onChange={(e) => setUnit(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+              >
+                <option value="">Select unit</option>
+                {unitOptions.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1.5 block text-sm font-medium">
+                Agreed Quantity
               </label>
-              <textarea
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="e.g. Reinforced Cement Concrete M25 for columns and beams"
-                rows={2}
-                required
-                className="w-full rounded-md border border-input bg-transparent px-3 py-1.5 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-zinc-800"
+              <input
+                type="number"
+                min="0.01"
+                step="any"
+                value={agreedQty}
+                onChange={(e) => setAgreedQty(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                placeholder={quantityPlaceholder}
               />
             </div>
+          </div>
 
-            {/* Category & Phase */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-foreground">
-                  Category <span className="text-destructive">*</span>
-                </label>
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value as BoqCategory)}
-                  className="w-full h-8 rounded-md border border-input bg-transparent px-2.5 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-zinc-800"
+          {/* Rate */}
+          <div className="mb-4">
+            <label className="mb-1.5 block text-sm font-medium">
+              Rate (₹) per {unit || "unit"}
+            </label>
+            <input
+              type="number"
+              min="0"
+              step="any"
+              value={rate}
+              onChange={(e) => setRate(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+              placeholder="0"
+            />
+          </div>
+
+          {/* Line Amount (read-only) */}
+          <div className="rounded-lg bg-slate-50 px-4 py-3 dark:bg-zinc-800/50">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Line Amount
+            </p>
+            <p className="mt-0.5 text-right text-lg font-bold tabular-nums">
+              {formatCurrency(lineAmount)}
+            </p>
+          </div>
+
+          {/* Budget-overrun warning — blocks save until the user explicitly
+              chooses to proceed (or reviews/cancels). */}
+          {showBudgetWarning && exceedsBudget && (
+            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 dark:border-red-900/40 dark:bg-red-900/10">
+              <p className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
+                <IconAlertTriangle className="h-4 w-4 shrink-0" />
+                This item exceeds the section budget
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-red-600/90 dark:text-red-400/90">
+                Budget: {formatInr(sectionBudget)} · Section total after adding:{" "}
+                {formatInr(projectedTotal)} ({formatInr(overAmount)} over)
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Do you want to proceed even after going over the budget?
+              </p>
+              <div className="mt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBudgetWarning(false)}
+                  className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-red-100 dark:border-red-900/40 dark:bg-zinc-900 dark:hover:bg-red-900/20"
                 >
-                  {CATEGORIES.map((c) => (
-                    <option key={c.value} value={c.value}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-foreground">Project Phase (Optional)</label>
-                <select
-                  value={phaseId}
-                  onChange={(e) => setPhaseId(e.target.value)}
-                  className="w-full h-8 rounded-md border border-input bg-transparent px-2.5 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-zinc-800"
+                  Review item
+                </button>
+                <button
+                  type="button"
+                  onClick={continueAnyway}
+                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-red-700"
                 >
-                  <option value="">-- No Phase Linked --</option>
-                  {phases.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  Continue anyway
+                </button>
               </div>
             </div>
+          )}
 
-            {/* Quantity, Unit, Rate */}
-            <div className="grid grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-foreground">
-                  Agreed Qty <span className="text-destructive">*</span>
-                </label>
-                <Input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  value={agreedQuantity}
-                  onChange={(e) => setAgreedQuantity(e.target.value)}
-                  placeholder="0.00"
-                  required
-                  className="h-8 text-xs"
-                />
-              </div>
+          {error && (
+            <p className="mt-3 text-sm text-red-600">{error}</p>
+          )}
+        </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-foreground">
-                  Unit <span className="text-destructive">*</span>
-                </label>
-                <Input
-                  type="text"
-                  value={unit}
-                  onChange={(e) => setUnit(e.target.value)}
-                  placeholder="e.g. bags, kg, sqft, m3"
-                  required
-                  className="h-8 text-xs"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-foreground">
-                  Rate (₹) <span className="text-destructive">*</span>
-                </label>
-                <Input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={rate}
-                  onChange={(e) => setRate(e.target.value)}
-                  placeholder="0.00"
-                  required
-                  className="h-8 text-xs"
-                />
-              </div>
-            </div>
-
-            {/* Material Link (Optional) */}
-            {category === "material" && (
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-foreground">
-                  Link Material Catalog Item (Optional)
-                </label>
-                <select
-                  value={materialId}
-                  onChange={(e) => setMaterialId(e.target.value)}
-                  className="w-full h-8 rounded-md border border-input bg-transparent px-2.5 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-zinc-800"
-                >
-                  <option value="">-- No Material Catalog Item Linked --</option>
-                  {materials.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.item_code} — {m.name} ({m.unit_of_measure})
-                    </option>
-                  ))}
-                </select>
-                <p className="text-[10px] text-muted-foreground">
-                  Linking an approved material enables traceable downstream Material Requests.
-                </p>
-              </div>
-            )}
-
-            {/* Live Calculated Amount Summary */}
-            <div className="rounded-md bg-muted/50 p-2.5 flex items-center justify-between dark:border dark:border-zinc-800">
-              <span className="text-xs text-muted-foreground">Computed Agreed Amount:</span>
-              <span className="text-sm font-semibold font-mono">
-                ₹{calculatedAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 border-t dark:border-zinc-800">
-              <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={loading} className="h-8 text-xs">
-                Cancel
-              </Button>
-              <Button type="submit" size="sm" disabled={loading} className="h-8 text-xs">
-                {loading ? "Saving..." : itemToEdit ? "Update BOQ Item" : "Create BOQ Item"}
-              </Button>
-            </div>
-          </CardContent>
-        </form>
-      </Card>
+        {/* Footer */}
+        <div className="sticky bottom-0 flex items-center justify-end gap-3 border-t bg-white px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            className="rounded-lg px-4 py-2 text-sm font-medium text-muted-foreground transition hover:bg-slate-100 dark:hover:bg-zinc-800"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving || showBudgetWarning}
+            onClick={handleSubmit}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {saving
+              ? "Saving…"
+              : mode === "add"
+                ? "Add Item"
+                : "Save Changes"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
-export function BoqItemDialog(props: BoqItemDialogProps) {
-  if (!props.isOpen) return null;
+function TypeCard({
+  selected,
+  onClick,
+  icon,
+  label,
+  subtitle,
+}: {
+  selected: boolean;
+  onClick: () => void;
+  icon: React.ReactNode;
+  label: string;
+  subtitle: string;
+}) {
   return (
-    <BoqItemDialogContent
-      key={props.itemToEdit?.id ?? "new"}
-      {...props}
-    />
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex items-start gap-3 rounded-xl border-2 p-4 text-left transition ${
+        selected
+          ? "border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-900/20"
+          : "border-slate-200 bg-white hover:border-slate-300 dark:border-zinc-700 dark:bg-zinc-800 dark:hover:border-zinc-600"
+      }`}
+    >
+      <div
+        className={`mt-0.5 ${selected ? "text-blue-600 dark:text-blue-400" : "text-muted-foreground"}`}
+      >
+        {icon}
+      </div>
+      <div>
+        <p className="text-sm font-medium">{label}</p>
+        <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
+      </div>
+    </button>
   );
 }
-

@@ -25,13 +25,12 @@ export default async function SiteInventoryPage({ params }: PageProps) {
   }
 
   /*
-   * 2. Owner Membership check
+   * 2. Organization Membership check
    */
   const { data: membership, error: membershipError } = await supabase
     .from("organization_members")
     .select("organization_id, role, status")
     .eq("user_id", user.id)
-    .eq("role", "owner")
     .eq("status", "active")
     .maybeSingle();
 
@@ -65,13 +64,7 @@ export default async function SiteInventoryPage({ params }: PageProps) {
     <InventoryDashboard
       projectId={projectId}
       projectName={project.name}
-      materials={data.materials}
-      stockItems={data.stockItems}
-      transactions={data.transactions}
-      crews={data.crews}
-      workers={data.workers}
-      tasks={data.tasks}
-      phases={data.phases}
+      data={data}
     />
   );
 }

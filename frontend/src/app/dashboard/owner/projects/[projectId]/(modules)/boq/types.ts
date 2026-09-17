@@ -1,49 +1,59 @@
-export type BoqCategory = "material" | "equipment" | "labour" | "subcontractor" | "other";
+export type BoqItemType = "work" | "material";
+export type BoqItemKind =
+  | "work"
+  | "labour"
+  | "equipment_hire"
+  | "material";
 
-export interface Material {
+export interface BoqSection {
+  id: string;
+  project_id: string;
+  name: string;
+  category: string;
+  sequence: number;
+  agreed_amount: number;
+  created_at: string;
+}
+
+export interface BoqMaterial {
   id: string;
   item_code: string;
   name: string;
-  category: string | null;
   unit_of_measure: string;
 }
 
-export interface ProjectPhase {
-  id: string;
-  name: string;
-}
-
-export interface BoqItemCurrentProgress {
+export interface BoqItemProgress {
   boq_item_id: string;
-  measured_quantity_to_date: number;
-  logged_at: string;
+  measured_quantity: number;
+  last_logged_at: string | null;
 }
 
 export interface BoqItem {
   id: string;
   project_id: string;
-  source_estimate_item_id: string | null;
+  section_id: string;
   item_number: number;
   description: string;
   unit: string;
   agreed_quantity: number;
   rate: number;
-  category: BoqCategory;
+  kind: BoqItemKind;
+  item_type: BoqItemType;
   material_id: string | null;
   phase_id: string | null;
   agreed_amount: number;
   created_at: string;
   updated_at: string;
-  material?: Material | null;
-  phase?: ProjectPhase | null;
-  current_progress?: BoqItemCurrentProgress | null;
+  section?: BoqSection | null;
+  material?: BoqMaterial | null;
+  current_progress?: BoqItemProgress | null;
   linked_mr_count?: number;
 }
 
 export interface BoqMeasurementLog {
   id: string;
   boq_item_id: string;
-  measured_quantity_to_date: number;
+  quantity_measured: number;
   note: string | null;
   logged_by: string | null;
   logged_at: string;
@@ -54,6 +64,7 @@ export interface BoqMeasurementLog {
     unit: string;
     agreed_quantity: number;
     rate: number;
+    item_type: BoqItemType;
   } | null;
   profile?: {
     id: string;
@@ -62,11 +73,34 @@ export interface BoqMeasurementLog {
   } | null;
 }
 
+export interface EstimateReference {
+  id: string;
+  estimate_number: string;
+  total_amount: number;
+  status: string;
+}
+
 export interface BoqDashboardData {
   items: BoqItem[];
+  sections: BoqSection[];
   logs: BoqMeasurementLog[];
-  materials: Material[];
-  phases: ProjectPhase[];
+  materials: BoqMaterial[];
+  progressMap: Record<string, BoqItemProgress>;
+  estimate: EstimateReference | null;
   currentUserId: string;
   isOwner: boolean;
+}
+
+export interface SectionSummary {
+  section: BoqSection;
+  items: BoqItem[];
+  itemCount: number;
+  workCount: number;
+  materialCount: number;
+  clientPrice: number;
+  itemsInBoq: number;
+  valueDone: number;
+  progressPct: number;
+  statusPill: string;
+  statusColor: "green" | "red" | "gray";
 }

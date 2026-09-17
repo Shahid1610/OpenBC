@@ -13,9 +13,6 @@ export default async function BoqPage({ params }: PageProps) {
   const { projectId } = await params;
   const supabase = await createClient();
 
-  /*
-   * 1. Auth check
-   */
   const {
     data: { user },
   } = await supabase.auth.getUser();
@@ -24,9 +21,6 @@ export default async function BoqPage({ params }: PageProps) {
     redirect("/login");
   }
 
-  /*
-   * 2. Organization Membership check
-   */
   const { data: membership, error: membershipError } = await supabase
     .from("organization_members")
     .select("organization_id, role, status")
@@ -38,9 +32,6 @@ export default async function BoqPage({ params }: PageProps) {
     redirect("/dashboard");
   }
 
-  /*
-   * 3. Project Validation
-   */
   const { data: project, error: projectError } = await supabase
     .from("projects")
     .select("id, name, organization_id")
@@ -55,9 +46,6 @@ export default async function BoqPage({ params }: PageProps) {
     redirect("/dashboard/owner");
   }
 
-  /*
-   * 4. Load BOQ & Measurement Data
-   */
   const data = await getBoqData(projectId);
 
   return (
