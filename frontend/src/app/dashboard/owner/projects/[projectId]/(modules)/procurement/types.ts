@@ -6,6 +6,10 @@ export type RfqStatus = "open" | "quoted" | "awarded" | "cancelled";
 export type RfqInvitationStatus = "invited" | "quoted" | "declined";
 export type PurchaseOrderSource = "direct" | "rfq";
 export type PurchaseOrderStatus = "pending" | "approved" | "in_transit" | "delivered" | "cancelled";
+
+export type PoGrnStatus = "not_received" | "partially_received" | "received";
+
+export type PoInvoiceStatus = "unpaid" | "partially_paid" | "paid";
 export type GrnStatus = "pending" | "completed";
 export type InvoiceStatus = "unpaid" | "partially_paid" | "paid" | "overdue";
 
@@ -35,11 +39,13 @@ export interface Material {
   name: string;
   category: string | null;
   unit_of_measure: string;
-  standard_unit_cost: number;
+  standard_unit_cost: number | null;
   description: string | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
+  preferred_vendor_id?: string | null;
+  preferred_vendor?: Pick<Vendor, "id" | "name" | "category"> | null;
 }
 
 export interface MaterialRequestItem {
@@ -70,6 +76,7 @@ export interface MaterialRequest {
   required_by: string | null;
   notes: string | null;
   requested_by: string | null;
+  preferred_vendor_id?: string | null;
   created_at: string;
   updated_at: string;
   items?: MaterialRequestItem[];
@@ -108,6 +115,7 @@ export interface RfqQuoteItem {
   rfq_item_id: string;
   unit_price: number;
   line_total: number;
+  bill_price?: number | null;
   rfq_item?: RfqItem;
 }
 
@@ -116,7 +124,7 @@ export interface RfqQuote {
   rfq_id: string;
   vendor_id: string;
   total_amount: number;
-  valid_until: string | null;
+  discount_amount: number;
   notes: string | null;
   submitted_at: string;
   entered_by: string | null;
@@ -167,8 +175,11 @@ export interface PurchaseOrder {
   rfq_id: string | null;
   rfq_quote_id: string | null;
   status: PurchaseOrderStatus;
+  grn_status: PoGrnStatus;
+  invoice_status: PoInvoiceStatus;
   expected_delivery_date: string | null;
   total_amount: number;
+  discount_amount: number;
   notes: string | null;
   created_by: string | null;
   created_at: string;
@@ -181,8 +192,6 @@ export interface GrnItem {
   id: string;
   grn_id: string;
   purchase_order_item_id: string;
-  received_quantity: number;
-  damaged_quantity: number;
   good_quantity: number;
   remarks: string | null;
   po_item?: PurchaseOrderItem;

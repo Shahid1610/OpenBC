@@ -1,4 +1,4 @@
-"use server";
+﻿"use server";
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
@@ -17,6 +17,8 @@ import type {
   PriorityLevel,
   MaterialRequestStatus,
   PurchaseOrderStatus,
+  PoGrnStatus,
+  PoInvoiceStatus,
   InvoiceStatus,
 } from "./types";
 
@@ -119,9 +121,9 @@ export async function getProcurementData(projectId: string): Promise<Procurement
 
   // 1. Material Requests + items + material details
   const { data: mrData, error: mrError } = await supabase
-    .from("procurement")
+    .from("material_requests")
     .select(`
-      id, project_id, request_number, procurement_path, status, urgency, required_by, notes, requested_by, created_at, updated_at,
+      id, project_id, request_number, procurement_path, status, urgency, required_by, notes, requested_by, preferred_vendor_id, created_at, updated_at,
       items:material_request_items(
         id, material_request_id, material_id, quantity, unit,
         material:materials(id, item_code, name, category, unit_of_measure, standard_unit_cost)
@@ -317,32 +319,33 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .from("rfqs")
     .select(`
       id, project_id, material_request_id, rfq_number, title, status, urgency, quote_due_date, notes, requested_by, awarded_quote_id, created_at, updated_at,
+      material_request:material_requests(id, request_number, procurement_path),
       items:rfq_items(
         id, rfq_id, material_id, quantity, unit,
-        material:materials(id, item_code, name, category, unit_of_measure)
+        material:materials(id, item_code, name, category, unit_of_measure, preferred_vendor_id)
       ),
       invitations:rfq_vendor_invitations(
         id, rfq_id, vendor_id, status, invited_at,
         vendor:vendors(id, name, category, contact_person, contact_phone, contact_email)
       ),
       quotes:rfq_quotes!rfq_quotes_rfq_id_fkey(
-        id, rfq_id, vendor_id, total_amount, valid_until, notes, submitted_at, entered_by,
+        id, rfq_id, vendor_id, total_amount, notes, submitted_at, entered_by,
         vendor:vendors(id, name, contact_person, contact_phone),
-        items:rfq_quote_items(id, quote_id, rfq_item_id, unit_price, line_total)
+        items:rfq_quote_items(id, quote_id, rfq_item_id, unit_price, line_total, bill_price, rfq_item:rfq_items(id, material_id, quantity, unit, material:materials(name)))
       )
     `)
     .eq("project_id", projectId)
     .order("created_at", { ascending: false });
 
   if (rfqError) {
-    console.error("Error loading RFQs:", rfqError);
+    console.error("Error loading RFQs:", JSON.stringify(rfqError));
   }
 
   // 3. Purchase Orders + items + vendor
   const { data: poData, error: poError } = await supabase
     .from("purchase_orders")
     .select(`
-      id, project_id, vendor_id, po_number, source, material_request_id, rfq_id, rfq_quote_id, status, expected_delivery_date, total_amount, notes, created_by, created_at, updated_at,
+      id, project_id, vendor_id, po_number, source, material_request_id, rfq_id, rfq_quote_id, status, grn_status, invoice_status, expected_delivery_date, total_amount, discount_amount, notes, created_by, created_at, updated_at,
       vendor:vendors(id, name, contact_person, contact_phone, contact_email),
       items:purchase_order_items(
         id, purchase_order_id, material_id, material_request_item_id, quantity, unit, unit_price, line_total,
@@ -363,7 +366,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
       id, purchase_order_id, grn_number, received_date, status, notes, received_by, created_at, updated_at,
       purchase_order:purchase_orders!inner(id, po_number, project_id),
       items:grn_items(
-        id, grn_id, purchase_order_item_id, received_quantity, damaged_quantity, good_quantity, remarks,
+        id, grn_id, purchase_order_item_id, good_quantity, remarks,
         po_item:purchase_order_items(
           id, material_id, quantity, unit,
           material:materials(name, unit_of_measure)
@@ -418,7 +421,8 @@ export async function getProcurementData(projectId: string): Promise<Procurement
   // 7. Organization Materials Catalog
   const { data: materialData, error: materialError } = await supabase
     .from("materials")
-    .select("id, organization_id, item_code, name, category, unit_of_measure, standard_unit_cost, description, is_active, created_at, updated_at")
+    .select(`id, organization_id, item_code, name, category, unit_of_measure, standard_unit_cost, description, is_active, created_at, updated_at, preferred_vendor_id,
+       preferred_vendor:vendors(id, name, category)`)
     .eq("organization_id", organizationId)
     .eq("is_active", true)
     .order("name", { ascending: true });
@@ -448,6 +452,7 @@ export async function createMaterialRequest(
     urgency: PriorityLevel;
     requiredBy?: string | null;
     notes?: string | null;
+    preferredVendorId?: string | null;
     items: { materialId: string; quantity: number; unit: string }[];
   }
 ) {
@@ -458,13 +463,19 @@ export async function createMaterialRequest(
     throw new Error("At least one material item is required.");
   }
 
+  // Simple Purchase fixes a single vendor at request time (no quote comparison);
+  // Full Sourcing selects the best quote later via RFQ.
+  if (input.procurementPath === "simple_purchase" && !input.preferredVendorId) {
+    throw new Error("Please select the vendor for this Simple Purchase.");
+  }
+
   // RULE 1: Builder -> Immediately approved
   // RULE 2: Staff -> Pending approval
   const initialStatus: MaterialRequestStatus = isOwner ? "approved" : "pending";
 
   // 1. Insert header
   const { data: mr, error: mrError } = await supabase
-    .from("procurement")
+    .from("material_requests")
     .insert({
       project_id: projectId,
       procurement_path: input.procurementPath,
@@ -472,6 +483,7 @@ export async function createMaterialRequest(
       urgency: input.urgency,
       required_by: input.requiredBy || null,
       notes: input.notes || null,
+      preferred_vendor_id: input.procurementPath === "simple_purchase" ? input.preferredVendorId : null,
       requested_by: user.id,
     })
     .select("id, request_number")
@@ -534,12 +546,12 @@ export async function createMaterialRequest(
     });
   }
 
-  // 4. If Builder & Full Sourcing, automatically create the linked RFQ
+  // 4. If Builder & either sourcing path, automatically create the linked RFQ
   // Note: Staff requests wait for approval before RFQ is created!
   let rfqId: string | null = null;
   let rfqNumber: string | null = null;
 
-  if (isOwner && input.procurementPath === "full_sourcing") {
+  if (isOwner && (input.procurementPath === "full_sourcing" || input.procurementPath === "simple_purchase")) {
     // Avoid duplicate RFQ if retried
     const { data: existingRfq } = await supabase
       .from("rfqs")
@@ -619,9 +631,9 @@ export async function approveMaterialRequestAction(
 
   // Fetch the MR
   const { data: mr, error: fetchError } = await supabase
-    .from("procurement")
+    .from("material_requests")
     .select(`
-      id, project_id, request_number, procurement_path, status, urgency, required_by, notes,
+      id, project_id, request_number, procurement_path, status, urgency, required_by, notes, preferred_vendor_id,
       items:material_request_items(material_id, quantity, unit)
     `)
     .eq("id", requestId)
@@ -642,7 +654,7 @@ export async function approveMaterialRequestAction(
 
   // Update status to approved
   const { error: updateError } = await supabase
-    .from("procurement")
+    .from("material_requests")
     .update({ status: "approved", updated_at: new Date().toISOString() })
     .eq("id", requestId);
 
@@ -668,8 +680,8 @@ export async function approveMaterialRequestAction(
     },
   });
 
-  // If Full Sourcing, trigger linked RFQ creation if not existing yet
-  if (mr.procurement_path === "full_sourcing") {
+  // Any approved sourcing path triggers linked RFQ creation if not existing yet
+  if (mr.procurement_path === "full_sourcing" || mr.procurement_path === "simple_purchase") {
     const { data: existingRfq } = await supabase
       .from("rfqs")
       .select("id")
@@ -738,7 +750,7 @@ export async function rejectMaterialRequestAction(
 
   // Fetch the MR
   const { data: mr, error: fetchError } = await supabase
-    .from("procurement")
+    .from("material_requests")
     .select("id, project_id, request_number, status")
     .eq("id", requestId)
     .eq("project_id", projectId)
@@ -758,7 +770,7 @@ export async function rejectMaterialRequestAction(
 
   // Update status to rejected
   const { error: updateError } = await supabase
-    .from("procurement")
+    .from("material_requests")
     .update({ status: "rejected", updated_at: new Date().toISOString() })
     .eq("id", requestId);
 
@@ -812,7 +824,7 @@ export async function updateMaterialRequestStatus(
   const { supabase } = await getOwnerContext(projectId);
 
   const { error } = await supabase
-    .from("procurement")
+    .from("material_requests")
     .update({ status, updated_at: new Date().toISOString() })
     .eq("id", requestId)
     .eq("project_id", projectId);
@@ -888,35 +900,6 @@ export async function createRfq(
 /**
  * Action: Invite Vendors to RFQ
  */
-export async function inviteVendorsToRfq(
-  projectId: string,
-  rfqId: string,
-  vendorIds: string[]
-) {
-  const { supabase } = await getOwnerContext(projectId);
-
-  if (!vendorIds || vendorIds.length === 0) {
-    throw new Error("Select at least one vendor.");
-  }
-
-  const rows = vendorIds.map((vendorId) => ({
-    rfq_id: rfqId,
-    vendor_id: vendorId,
-    status: "invited",
-  }));
-
-  const { error } = await supabase
-    .from("rfq_vendor_invitations")
-    .upsert(rows, { onConflict: "rfq_id,vendor_id" });
-
-  if (error) {
-    throw new Error(`Failed to invite vendors: ${error.message}`);
-  }
-
-  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
-  return { success: true };
-}
-
 /**
  * Action: Record Vendor Quote for an RFQ
  */
@@ -925,9 +908,9 @@ export async function recordRfqQuote(
   rfqId: string,
   vendorId: string,
   input: {
-    validUntil?: string | null;
     notes?: string | null;
-    items: { rfqItemId: string; unitPrice: number }[];
+    discountAmount?: number;
+    items: { rfqItemId: string; unitPrice: number; billPrice?: number | null }[];
   }
 ) {
   const { supabase, user } = await getOwnerContext(projectId);
@@ -936,6 +919,49 @@ export async function recordRfqQuote(
     throw new Error("Quote must include item pricing.");
   }
 
+  // Resolve RFQ item quantities so line totals can be computed
+  const { data: rfqItems, error: rfqItemsError } = await supabase
+    .from("rfq_items")
+    .select("id, quantity")
+    .eq("rfq_id", rfqId);
+
+  if (rfqItemsError) {
+    throw new Error(`Failed to load RFQ items: ${rfqItemsError.message}`);
+  }
+
+  const qtyById = new Map(
+    (rfqItems || []).map((ri) => [ri.id, Number(ri.quantity) || 1])
+  );
+
+  // Cost basis drives line_total and total_amount (the vendor commitment);
+  // bill_price is the per-unit client billing price used for margin/profitability.
+  // Invoice amount (total_amount) = subtotal - vendor discount.
+  let subtotal = 0;
+  const itemsPayload = input.items.map((item) => {
+    const unitPrice = Math.round((Number(item.unitPrice) || 0) * 100) / 100;
+    const qty = qtyById.get(item.rfqItemId) ?? 1;
+    const lineTotal = Math.round(unitPrice * qty * 100) / 100;
+    let billPrice = unitPrice;
+    if (item.billPrice != null && !Number.isNaN(Number(item.billPrice)) && Number(item.billPrice) >= 0) {
+      billPrice = Math.round(Number(item.billPrice) * 100) / 100;
+    }
+    // Bill price must never be lower than the buy price
+    if (billPrice < unitPrice) {
+      throw new Error("Bill price cannot be lower than the buy price.");
+    }
+    subtotal += lineTotal;
+    return {
+      quote_id: "" as string,
+      rfq_item_id: item.rfqItemId,
+      unit_price: unitPrice,
+      bill_price: billPrice,
+      line_total: lineTotal,
+    };
+  });
+
+  const discount = Math.min(Math.max(0, Number(input.discountAmount) || 0), subtotal);
+  const totalAmount = Math.max(0, subtotal - discount);
+
   // 1. Insert Quote header
   const { data: quote, error: quoteError } = await supabase
     .from("rfq_quotes")
@@ -943,7 +969,8 @@ export async function recordRfqQuote(
       {
         rfq_id: rfqId,
         vendor_id: vendorId,
-        valid_until: input.validUntil || null,
+        total_amount: Math.round(totalAmount * 100) / 100,
+        discount_amount: Math.round(discount * 100) / 100,
         notes: input.notes || null,
         entered_by: user.id,
       },
@@ -957,13 +984,7 @@ export async function recordRfqQuote(
   }
 
   // 2. Insert Quote items
-  const quoteItems = input.items.map((item) => ({
-    quote_id: quote.id,
-    rfq_item_id: item.rfqItemId,
-    unit_price: item.unitPrice,
-    line_total: item.unitPrice, // Updated or handled by trigger
-  }));
-
+  const quoteItems = itemsPayload.map((item) => ({ ...item, quote_id: quote.id }));
   const { error: itemsError } = await supabase
     .from("rfq_quote_items")
     .upsert(quoteItems, { onConflict: "quote_id,rfq_item_id" });
@@ -998,16 +1019,17 @@ export async function getRfqByIdAction(
       id, project_id, material_request_id, rfq_number, title, status, urgency, quote_due_date, notes, requested_by, awarded_quote_id, created_at, updated_at,
       items:rfq_items(
         id, rfq_id, material_id, quantity, unit,
-        material:materials(id, item_code, name, category, unit_of_measure)
+        material:materials(id, item_code, name, category, unit_of_measure, preferred_vendor_id)
       ),
+      material_request:material_requests(id, request_number, procurement_path, preferred_vendor_id),
       invitations:rfq_vendor_invitations(
         id, rfq_id, vendor_id, status, invited_at,
         vendor:vendors(id, name, category, contact_person, contact_phone, contact_email)
       ),
       quotes:rfq_quotes!rfq_quotes_rfq_id_fkey(
-        id, rfq_id, vendor_id, total_amount, valid_until, notes, submitted_at, entered_by,
+        id, rfq_id, vendor_id, total_amount, discount_amount, notes, submitted_at, entered_by,
         vendor:vendors(id, name, contact_person, contact_phone),
-        items:rfq_quote_items(id, quote_id, rfq_item_id, unit_price, line_total)
+        items:rfq_quote_items(id, quote_id, rfq_item_id, unit_price, line_total, bill_price, rfq_item:rfq_items(id, material_id, quantity, unit, material:materials(name)))
       )
     `)
     .eq("id", rfqId)
@@ -1036,7 +1058,7 @@ export async function awardRfqQuote(
   const { data: quote, error: quoteError } = await supabase
     .from("rfq_quotes")
     .select(`
-      id, rfq_id, vendor_id, total_amount,
+      id, rfq_id, vendor_id, total_amount, discount_amount,
       rfq:rfqs!rfq_quotes_rfq_id_fkey(id, project_id, material_request_id),
       items:rfq_quote_items(
         id, rfq_item_id, unit_price, line_total,
@@ -1064,6 +1086,17 @@ export async function awardRfqQuote(
     throw new Error(`Failed to award RFQ: ${rfqUpdateError.message}`);
   }
 
+  // 2.5. Simple purchase: prevent duplicate PO if already created (one-time quote flow)
+  const { data: existingPo } = await supabase
+    .from("purchase_orders")
+    .select("id, po_number")
+    .eq("rfq_id", rfqId)
+    .single();
+  if (existingPo && existingPo.id) {
+    revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
+    return { success: true, poId: existingPo.id, poNumber: existingPo.po_number };
+  }
+
   // 3. Generate Purchase Order
   const { data: po, error: poError } = await supabase
     .from("purchase_orders")
@@ -1074,7 +1107,9 @@ export async function awardRfqQuote(
       material_request_id: (quote.rfq as unknown as { material_request_id?: string | null })?.material_request_id || null,
       rfq_id: rfqId,
       rfq_quote_id: quoteId,
-      status: "pending",
+      status: "approved",
+      total_amount: quote.total_amount,
+      discount_amount: Number(quote.discount_amount) || 0,
       created_by: user.id,
     })
     .select("id, po_number")
@@ -1084,7 +1119,7 @@ export async function awardRfqQuote(
     throw new Error(`Failed to generate Purchase Order: ${poError.message}`);
   }
 
-  // 4. Generate Purchase Order items from quote
+  // 4. Generate Purchase Order items from quote (cost basis)
   const poItems = ((quote.items || []) as unknown as {
     unit_price: number;
     rfq_item: { material_id: string; quantity: number; unit: string };
@@ -1110,83 +1145,6 @@ export async function awardRfqQuote(
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, poId: po.id, poNumber: po.po_number };
 }
-
-/**
- * Action: Create Direct Purchase Order (Simple Purchase)
- */
-export async function createPurchaseOrder(
-  projectId: string,
-  input: {
-    vendorId: string;
-    materialRequestId?: string | null;
-    expectedDeliveryDate?: string | null;
-    notes?: string | null;
-    items: {
-      materialId: string;
-      materialRequestItemId?: string | null;
-      quantity: number;
-      unit: string;
-      unitPrice: number;
-    }[];
-  }
-) {
-  const { supabase, user } = await getOwnerContext(projectId);
-
-  if (!input.items || input.items.length === 0) {
-    throw new Error("At least one purchase order item is required.");
-  }
-
-  // 1. Insert PO Header
-  const { data: po, error: poError } = await supabase
-    .from("purchase_orders")
-    .insert({
-      project_id: projectId,
-      vendor_id: input.vendorId,
-      source: "direct",
-      material_request_id: input.materialRequestId || null,
-      status: "pending",
-      expected_delivery_date: input.expectedDeliveryDate || null,
-      notes: input.notes || null,
-      created_by: user.id,
-    })
-    .select("id, po_number")
-    .single();
-
-  if (poError) {
-    throw new Error(`Failed to create Purchase Order: ${poError.message}`);
-  }
-
-  // 2. Insert PO items
-  const poItems = input.items.map((item) => ({
-    purchase_order_id: po.id,
-    material_id: item.materialId,
-    material_request_item_id: item.materialRequestItemId || null,
-    quantity: item.quantity,
-    unit: item.unit,
-    unit_price: item.unitPrice,
-    line_total: Number(item.quantity) * Number(item.unitPrice),
-  }));
-
-  const { error: itemsError } = await supabase
-    .from("purchase_order_items")
-    .insert(poItems);
-
-  if (itemsError) {
-    throw new Error(`Failed to add PO items: ${itemsError.message}`);
-  }
-
-  // If linked to material request, update its status
-  if (input.materialRequestId) {
-    await supabase
-      .from("procurement")
-      .update({ status: "fulfilled", updated_at: new Date().toISOString() })
-      .eq("id", input.materialRequestId);
-  }
-
-  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
-  return { success: true, poId: po.id, poNumber: po.po_number };
-}
-
 /**
  * Action: Update Purchase Order status (approved, in_transit, delivered, cancelled)
  */
@@ -1212,7 +1170,65 @@ export async function updatePurchaseOrderStatus(
 }
 
 /**
- * Action: Record Goods Receipt Note (GRN) with Damaged vs Good Quantity Split
+ * Recompute grn_status + invoice_status rollups for a Purchase Order from its
+ * GRN items and vendor invoice amounts.
+ */
+async function syncPurchaseOrderStatuses(projectId: string, poId: string) {
+  const { supabase } = await getOwnerContext(projectId);
+
+  const { data: poItems } = await supabase
+    .from("purchase_order_items")
+    .select("quantity, goods:grn_items(good_quantity)")
+    .eq("purchase_order_id", poId);
+
+  const ordered = (poItems || []).reduce((s, i) => s + Number(i.quantity || 0), 0);
+  const received = (poItems || []).reduce(
+    (s, i) => s + (i.goods || []).reduce((a, g) => a + Number(g.good_quantity || 0), 0),
+    0
+  );
+
+  const grn_status: PoGrnStatus =
+    ordered <= 0
+      ? "not_received"
+      : received >= ordered
+        ? "received"
+        : received > 0
+          ? "partially_received"
+          : "not_received";
+
+  const { data: poRow } = await supabase
+    .from("purchase_orders")
+    .select("total_amount")
+    .eq("id", poId)
+    .single();
+  const poTotal = Number(poRow?.total_amount) || 0;
+
+  const { data: invoices } = await supabase
+    .from("vendor_invoices")
+    .select("paid_amount")
+    .eq("purchase_order_id", poId);
+
+  const paid = (invoices || []).reduce((s, v) => s + Number(v.paid_amount || 0), 0);
+
+  const invoice_status: PoInvoiceStatus =
+    poTotal <= 0
+      ? "unpaid"
+      : paid >= poTotal
+        ? "paid"
+        : paid > 0
+          ? "partially_paid"
+          : "unpaid";
+
+  await supabase
+    .from("purchase_orders")
+    .update({ grn_status, invoice_status, updated_at: new Date().toISOString() })
+    .eq("id", poId);
+}
+
+/**
+ * Action: Record Goods Receipt Note (GRN). Builder enters only the quantity
+ * received in good condition; shortfalls are returned/received later via
+ * separate GRNs.
  */
 export async function recordGoodsReceipt(
   projectId: string,
@@ -1223,7 +1239,6 @@ export async function recordGoodsReceipt(
     items: {
       purchaseOrderItemId: string;
       receivedQuantity: number;
-      damagedQuantity: number;
       remarks?: string | null;
     }[];
   }
@@ -1232,6 +1247,38 @@ export async function recordGoodsReceipt(
 
   if (!input.items || input.items.length === 0) {
     throw new Error("GRN must include received items.");
+  }
+
+  // Guard: received quantity cannot exceed what's still outstanding on the PO item
+  for (const item of input.items) {
+    const qty = Number(item.receivedQuantity);
+    if (!qty || qty <= 0) continue;
+
+    const { data: poiRow } = await supabase
+      .from("purchase_order_items")
+      .select("quantity, material_id")
+      .eq("id", item.purchaseOrderItemId)
+      .single();
+
+    const ordered = Number(poiRow?.quantity) || 0;
+    const { data: grnForItem } = await supabase
+      .from("grn_items")
+      .select("good_quantity")
+      .eq("purchase_order_item_id", item.purchaseOrderItemId);
+    const alreadyReceived = (grnForItem || []).reduce(
+      (s, g) => s + Number(g.good_quantity || 0),
+      0
+    );
+    const remaining = Math.max(ordered - alreadyReceived, 0);
+
+    if (remaining <= 0) {
+      throw new Error(`This PO item is already fully received (${alreadyReceived}/${ordered}).`);
+    }
+    if (qty > remaining) {
+      throw new Error(
+        `Only ${remaining} can still be received for this item (already recorded ${alreadyReceived} of ${ordered}).`
+      );
+    }
   }
 
   // 1. Insert GRN header
@@ -1251,14 +1298,15 @@ export async function recordGoodsReceipt(
     throw new Error(`Failed to create GRN: ${grnError.message}`);
   }
 
-  // 2. Insert GRN items (good_quantity is generated column)
-  const grnItems = input.items.map((item) => ({
-    grn_id: grn.id,
-    purchase_order_item_id: item.purchaseOrderItemId,
-    received_quantity: item.receivedQuantity,
-    damaged_quantity: item.damagedQuantity,
-    remarks: item.remarks || null,
-  }));
+  // 2. Insert GRN items
+  const grnItems = input.items
+    .filter((item) => Number(item.receivedQuantity) > 0)
+    .map((item) => ({
+      grn_id: grn.id,
+      purchase_order_item_id: item.purchaseOrderItemId,
+      good_quantity: Number(item.receivedQuantity),
+      remarks: item.remarks || null,
+    }));
 
   const { error: itemsError } = await supabase
     .from("grn_items")
@@ -1267,6 +1315,14 @@ export async function recordGoodsReceipt(
   if (itemsError) {
     throw new Error(`Failed to add GRN items: ${itemsError.message}`);
   }
+
+  await syncPurchaseOrderStatuses(projectId, input.purchaseOrderId);
+
+  // Goods received => PO is delivered automatically (no manual status step).
+  await supabase
+    .from("purchase_orders")
+    .update({ status: "delivered", updated_at: new Date().toISOString() })
+    .eq("id", input.purchaseOrderId);
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, grnId: grn.id, grnNumber: grn.grn_number };
@@ -1280,26 +1336,76 @@ export async function recordVendorInvoice(
   input: {
     purchaseOrderId: string;
     vendorId: string;
-    invoiceNumber: string;
+    invoiceNumber?: string;
+    autoInvoiceNumber?: boolean;
     invoiceDate: string;
-    amount: number;
+    amount?: number;
+    paidAmount?: number;
     dueDate?: string | null;
     notes?: string | null;
   }
 ) {
   const { supabase } = await getOwnerContext(projectId);
 
+  // Auto-generate a unique per-vendor invoice number when requested
+  let invoiceNumber = input.invoiceNumber?.trim() || "";
+  if (!invoiceNumber && input.autoInvoiceNumber) {
+    const { data: vendorRow } = await supabase
+      .from("vendors")
+      .select("name")
+      .eq("id", input.vendorId)
+      .single();
+    const code =
+      (vendorRow?.name || "VND").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6) || "VND";
+    const { data: existing } = await supabase
+      .from("vendor_invoices")
+      .select("invoice_number")
+      .eq("vendor_id", input.vendorId);
+    const used = new Set((existing || []).map((r) => r.invoice_number as string));
+    let seq = 1;
+    let candidate = `INV-${code}-${String(seq).padStart(3, "0")}`;
+    while (used.has(candidate)) {
+      seq += 1;
+      candidate = `INV-${code}-${String(seq).padStart(3, "0")}`;
+    }
+    invoiceNumber = candidate;
+  }
+
+  // Vendor bills for the full value of the goods; default the invoice amount to
+  // the PO total when it isn't supplied from the UI.
+  let invoiceAmount = Number(input.amount);
+  if (!invoiceAmount || invoiceAmount <= 0) {
+    const { data: poRow } = await supabase
+      .from("purchase_orders")
+      .select("total_amount")
+      .eq("id", input.purchaseOrderId)
+      .single();
+    invoiceAmount = Number(poRow?.total_amount) || 0;
+  }
+
+  if (invoiceAmount <= 0) {
+    throw new Error("Unable to determine the invoice amount for this Purchase Order.");
+  }
+
+  const paidAmount = Math.max(0, Number(input.paidAmount) || 0);
+  if (paidAmount > invoiceAmount) {
+    throw new Error(
+      `Payment of ₹${paidAmount.toLocaleString("en-IN")} exceeds the invoice amount ` +
+        `of ₹${invoiceAmount.toLocaleString("en-IN")}.`
+    );
+  }
+
   const { data: invoice, error } = await supabase
     .from("vendor_invoices")
     .insert({
       purchase_order_id: input.purchaseOrderId,
       vendor_id: input.vendorId,
-      invoice_number: input.invoiceNumber,
+      invoice_number: invoiceNumber,
       invoice_date: input.invoiceDate,
-      amount: input.amount,
+      amount: invoiceAmount,
+      paid_amount: paidAmount,
       due_date: input.dueDate || null,
       notes: input.notes || null,
-      paid_amount: 0,
       status: "unpaid",
     })
     .select("id, invoice_number")
@@ -1309,36 +1415,10 @@ export async function recordVendorInvoice(
     throw new Error(`Failed to record invoice: ${error.message}`);
   }
 
+  await syncPurchaseOrderStatuses(projectId, input.purchaseOrderId);
+
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, invoiceId: invoice.id };
-}
-
-/**
- * Action: Update Vendor Invoice Payment
- */
-export async function recordInvoicePayment(
-  projectId: string,
-  invoiceId: string,
-  paidAmount: number,
-  status: InvoiceStatus
-) {
-  const { supabase } = await getOwnerContext(projectId);
-
-  const { error } = await supabase
-    .from("vendor_invoices")
-    .update({
-      paid_amount: paidAmount,
-      status,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", invoiceId);
-
-  if (error) {
-    throw new Error(`Failed to update invoice payment: ${error.message}`);
-  }
-
-  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
-  return { success: true };
 }
 
 /**
@@ -1392,7 +1472,7 @@ export async function createMaterialAction(
     unitOfMeasure: string;
     category?: string | null;
     description?: string | null;
-    standardUnitCost?: number | null;
+    preferredVendorId?: string | null;
   }
 ) {
   const { supabase, organizationId } = await getOwnerContext(projectId);
@@ -1443,14 +1523,12 @@ export async function createMaterialAction(
       category,
       unit_of_measure: unitOfMeasure,
       description: input.description?.trim() || null,
-      standard_unit_cost:
-        input.standardUnitCost !== undefined && input.standardUnitCost !== null
-          ? Number(input.standardUnitCost)
-          : null,
+      preferred_vendor_id: input.preferredVendorId?.trim() ? input.preferredVendorId : null,
       is_active: true,
     })
     .select(
-      "id, item_code, name, category, unit_of_measure, standard_unit_cost, description"
+      `id, item_code, name, category, unit_of_measure, standard_unit_cost, description, preferred_vendor_id,
+       preferred_vendor:vendors(id, name, category)`
     )
     .single();
 
@@ -1458,144 +1536,92 @@ export async function createMaterialAction(
     throw new Error(`Failed to create material: ${insertError.message}`);
   }
 
+  const rawVendor = Array.isArray(newMaterial.preferred_vendor)
+    ? newMaterial.preferred_vendor[0]
+    : newMaterial.preferred_vendor;
+  const material: Material = {
+    id: newMaterial.id,
+    organization_id: organizationId,
+    item_code: newMaterial.item_code,
+    name: newMaterial.name,
+    category: newMaterial.category ?? null,
+    unit_of_measure: newMaterial.unit_of_measure,
+    standard_unit_cost: newMaterial.standard_unit_cost ?? null,
+    description: newMaterial.description ?? null,
+    is_active: true,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    preferred_vendor_id: newMaterial.preferred_vendor_id ?? null,
+    preferred_vendor: rawVendor ?? null,
+  };
+
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
-  return { success: true, material: newMaterial };
+  return { success: true, material };
 }
 
 /**
- * Action: Create Simple Purchase Order directly from Material Request
- * 1-Step flow: Material Request -> Vendor -> Purchase Order with zero intermediate tender/RFQ
+ * Action: Update a Material in the Organization Master Catalog
  */
-export async function createSimplePurchaseOrder(
+export async function updateMaterialAction(
   projectId: string,
+  materialId: string,
   input: {
-    vendorId: string;
-    requiredBy?: string | null;
-    notes?: string | null;
-    items: {
-      materialId: string;
-      quantity: number;
-      unit: string;
-      unitPrice?: number;
-    }[];
+    name: string;
+    unitOfMeasure: string;
+    category?: string | null;
+    description?: string | null;
+    preferredVendorId?: string | null;
+    isActive?: boolean;
   }
 ) {
-  const { supabase, user, isOwner, userName, organizationId } = await getAuthContext(projectId);
+  const { supabase } = await getOwnerContext(projectId);
 
-  if (!isOwner) {
-    throw new Error("Staff-created requests require approval before a Purchase Order can be issued.");
+  const name = input.name.trim();
+  const unitOfMeasure = input.unitOfMeasure.trim();
+
+  if (!name) {
+    throw new Error("Material name is required.");
+  }
+  if (!unitOfMeasure) {
+    throw new Error("Unit of measure is required.");
   }
 
-  if (!input.vendorId) {
-    throw new Error("Please select a vendor for simple purchase.");
-  }
-  if (!input.items || input.items.length === 0) {
-    throw new Error("At least one material item is required.");
-  }
-
-  // 1. Insert Material Request Header (fulfilled immediately since PO is directly issued)
-  const { data: mr, error: mrError } = await supabase
-    .from("procurement")
-    .insert({
-      project_id: projectId,
-      procurement_path: "simple_purchase",
-      status: "fulfilled",
-      urgency: "medium",
-      required_by: input.requiredBy || null,
-      notes: input.notes || null,
-      requested_by: user.id,
+  const { error } = await supabase
+    .from("materials")
+    .update({
+      name,
+      unit_of_measure: unitOfMeasure,
+      category: input.category?.trim() || "General Construction",
+      description: input.description?.trim() || null,
+      preferred_vendor_id: input.preferredVendorId?.trim() ? input.preferredVendorId : null,
+      is_active: input.isActive ?? true,
     })
-    .select("id, request_number")
-    .single();
+    .eq("id", materialId);
 
-  if (mrError) {
-    throw new Error(`Failed to create material request: ${mrError.message}`);
-  }
-
-  // Record auto-approval in canonical audit_logs
-  await supabase.from("audit_logs").insert({
-    organization_id: organizationId,
-    project_id: projectId,
-    entity_type: "material_request",
-    entity_id: mr.id,
-    action: "material_request.auto_approved",
-    actor_user_id: user.id,
-    metadata: {
-      request_number: mr.request_number,
-      requested_by: user.id,
-      requested_by_name: userName,
-      requester_type: "Builder",
-      action: "Automatically approved upon creation by Builder (Simple Purchase)",
-      timestamp: new Date().toISOString(),
-    },
-  });
-
-  // 2. Insert Material Request Items
-  const mrItemsPayload = input.items.map((item) => ({
-    material_request_id: mr.id,
-    material_id: item.materialId,
-    quantity: item.quantity,
-    unit: item.unit,
-  }));
-
-  const { data: insertedMrItems, error: mrItemsError } = await supabase
-    .from("material_request_items")
-    .insert(mrItemsPayload)
-    .select("id, material_id");
-
-  if (mrItemsError) {
-    throw new Error(`Failed to add material request items: ${mrItemsError.message}`);
-  }
-
-  // 3. Insert Purchase Order directly
-  const { data: po, error: poError } = await supabase
-    .from("purchase_orders")
-    .insert({
-      project_id: projectId,
-      vendor_id: input.vendorId,
-      source: "direct",
-      material_request_id: mr.id,
-      status: "pending",
-      expected_delivery_date: input.requiredBy || null,
-      notes: input.notes || null,
-      created_by: user.id,
-    })
-    .select("id, po_number")
-    .single();
-
-  if (poError) {
-    throw new Error(`Failed to create Purchase Order: ${poError.message}`);
-  }
-
-  // 4. Map and insert Purchase Order Items
-  const mrItemMap = new Map((insertedMrItems || []).map((it) => [it.material_id, it.id]));
-  const poItemsPayload = input.items.map((item) => {
-    const price = Number(item.unitPrice || 0);
-    return {
-      purchase_order_id: po.id,
-      material_id: item.materialId,
-      material_request_item_id: mrItemMap.get(item.materialId) || null,
-      quantity: item.quantity,
-      unit: item.unit,
-      unit_price: price,
-      line_total: Number(item.quantity) * price,
-    };
-  });
-
-  const { error: poItemsError } = await supabase
-    .from("purchase_order_items")
-    .insert(poItemsPayload);
-
-  if (poItemsError) {
-    throw new Error(`Failed to add Purchase Order items: ${poItemsError.message}`);
+  if (error) {
+    throw new Error(`Failed to update material: ${error.message}`);
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
-  return {
-    success: true,
-    mrId: mr.id,
-    mrNumber: mr.request_number,
-    poId: po.id,
-    poNumber: po.po_number,
-  };
+  return { success: true };
+}
+
+/**
+ * Action: Soft-delete (archive) a Material so it no longer appears in new requests.
+ * Keeps historical MRs/POs that reference it intact.
+ */
+export async function deleteMaterialAction(projectId: string, materialId: string) {
+  const { supabase } = await getOwnerContext(projectId);
+
+  const { error } = await supabase
+    .from("materials")
+    .update({ is_active: false })
+    .eq("id", materialId);
+
+  if (error) {
+    throw new Error(`Failed to delete material: ${error.message}`);
+  }
+
+  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
+  return { success: true };
 }
