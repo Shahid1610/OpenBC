@@ -27,7 +27,6 @@ import { GoodsReceiptDialog } from "./goods-receipt-dialog";
 import { VendorInvoiceDialog } from "./vendor-invoice-dialog";
 import { VendorCreateDialog } from "./vendor-create-dialog";
 import { MaterialCreateDialog } from "./material-create-dialog";
-import { MaterialRequestViewDialog } from "./procurement-view-dialog";
 import { RfqViewDialog } from "./rfq-view-dialog";
 import { VendorDetailDialog } from "./vendor-detail-dialog";
 import { MaterialEditDialog } from "./material-edit-dialog";
@@ -93,7 +92,6 @@ export function ProcurementDashboard({
   const [materialEditOpen, setMaterialEditOpen] = useState(false);
   const [selectedMaterial, setSelectedMaterial] = useState<Material | null>(null);
   const [deletingMaterialId, setDeletingMaterialId] = useState<string | null>(null);
-  const [mrViewDialogOpen, setMrViewDialogOpen] = useState(false);
   const [rfqViewDialogOpen, setRfqViewDialogOpen] = useState(false);
   const [vendorDetailOpen, setVendorDetailOpen] = useState(false);
 
@@ -103,7 +101,6 @@ export function ProcurementDashboard({
   const [selectedVendor, setSelectedVendor] = useState<Vendor | null>(null);
   const [initialPoIdForInvoice, setInitialPoIdForInvoice] = useState<string | null>(null);
   const [selectedRfqForView, setSelectedRfqForView] = useState<Rfq | null>(null);
-  const [selectedMrForView, setSelectedMrForView] = useState<MaterialRequest | null>(null);
   const [initialPoIdForGrn, setInitialPoIdForGrn] = useState<string | null>(null);
   const [selectedGrnForView, setSelectedGrnForView] = useState<GoodsReceiptNote | null>(null);
   const [activeMrIdForRfq, setActiveMrIdForRfq] = useState<string | null>(null);
@@ -460,18 +457,6 @@ export function ProcurementDashboard({
                       </td>
                       <td className="p-3 text-right">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              setSelectedMrForView(mr);
-                              setMrViewDialogOpen(true);
-                            }}
-                            className="h-7 text-xs gap-1"
-                          >
-                            <IconFileText className="h-3.5 w-3.5" /> View / PDF
-                          </Button>
-
                           {mr.status === "pending" && canApprove && (
                             <>
                               <Button
@@ -875,14 +860,6 @@ export function ProcurementDashboard({
             }
           }
         }}
-      />
-
-      <MaterialRequestViewDialog
-        open={mrViewDialogOpen}
-        onOpenChange={setMrViewDialogOpen}
-        projectId={projectId}
-        projectName={projectName}
-        request={selectedMrForView}
       />
 
       <MaterialCreateDialog
