@@ -17,7 +17,7 @@
 --   boq_item_type      ENUM work|material
 --   boq_sections.*     id, project_id, sequence, created_at, category
 --                      (standard_category), agreed_amount    (NO `name`)
---   boq_measurement_logs.* id, boq_item_id, quantity_delta, note, logged_by,
+--   boq_measurement_logs.* id, boq_item_id, quantity_measured, note, logged_by,
 --                      logged_at                    (delta ledger)
 -- ============================================================================
 
@@ -107,14 +107,14 @@ END $$;
 CREATE TABLE IF NOT EXISTS public.boq_measurement_logs (
   id uuid NOT NULL DEFAULT gen_random_uuid (),
   boq_item_id uuid NOT NULL,
-  quantity_delta numeric(12, 2) NOT NULL,
+  quantity_measured numeric(12, 2) NOT NULL,
   note text NULL,
   logged_by uuid NULL,
   logged_at timestamp with time zone NOT NULL DEFAULT now(),
   CONSTRAINT boq_measurement_logs_pkey PRIMARY KEY (id),
   CONSTRAINT bml_boq_item_id_fkey FOREIGN KEY (boq_item_id) REFERENCES boq_items (id) ON DELETE CASCADE,
   CONSTRAINT bml_logged_by_fkey FOREIGN KEY (logged_by) REFERENCES profiles (id),
-  CONSTRAINT bml_quantity_check CHECK (quantity_delta > 0)
+  CONSTRAINT bml_quantity_check CHECK (quantity_measured > 0)
 ) TABLESPACE pg_default;
 
 CREATE INDEX IF NOT EXISTS idx_bml_item_logged ON public.boq_measurement_logs USING btree (boq_item_id, logged_at desc) TABLESPACE pg_default;
@@ -122,11 +122,15 @@ CREATE INDEX IF NOT EXISTS idx_bml_item_logged ON public.boq_measurement_logs US
 -- ----------------------------------------------------------------------------
 -- Section 5: Derived View boq_item_current_progress
 -- (measured_quantity = SUM of deltas; last_logged_at = newest log)
+-- security_invoker = on  =>  executes with the caller's privileges, so RLS on
+-- boq_measurement_logs is honored (avoids Supabase's SECURITY DEFINER warning).
 -- ----------------------------------------------------------------------------
-CREATE OR REPLACE VIEW public.boq_item_current_progress AS
+CREATE OR REPLACE VIEW public.boq_item_current_progress
+WITH (security_invoker = on)
+AS
 SELECT
   boq_item_id,
-  sum(quantity_delta) AS measured_quantity,
+  sum(quantity_measured) AS measured_quantity,
   max(logged_at) AS last_logged_at
 FROM public.boq_measurement_logs
 GROUP BY boq_item_id;

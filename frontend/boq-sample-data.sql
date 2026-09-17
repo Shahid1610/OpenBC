@@ -64,7 +64,7 @@ ON CONFLICT (id) DO NOTHING;
 
 -- 4. Measurement logs (13 entries — delta ledger)
 INSERT INTO boq_measurement_logs (
-  id, boq_item_id, quantity_delta, note, logged_by, logged_at
+  id, boq_item_id, quantity_measured, note, logged_by, logged_at
 ) VALUES
 ('d0000000-0000-0000-0000-000000000001','c0000000-0000-0000-0000-000000000001',200.00,'First day excavation — north side trenches','3a0832e1-f8c3-4faf-a67f-830e31bf185a','2026-09-10 09:00:00+05:30'),
 ('d0000000-0000-0000-0000-000000000002','c0000000-0000-0000-0000-000000000001',155.00,'Second day — south side trenches completed','3a0832e1-f8c3-4faf-a67f-830e31bf185a','2026-09-11 09:30:00+05:30'),

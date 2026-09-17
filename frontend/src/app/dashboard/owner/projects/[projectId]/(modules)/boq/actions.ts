@@ -86,7 +86,7 @@ interface DbBoqItemRow {
 interface DbLogRow {
   id: string;
   boq_item_id: string;
-  quantity_delta: number | string;
+  quantity_measured: number | string;
   note: string | null;
   logged_by: string | null;
   logged_at: string;
@@ -142,7 +142,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     };
   }) as BoqItem[];
 
-  /* 2. Progress view (SUM of quantity_delta per item) */
+  /* 2. Progress view (SUM of quantity_measured per item) */
   const { data: progressData, error: progressError } = await supabase
     .from("boq_item_current_progress")
     .select("boq_item_id, measured_quantity, last_logged_at");
@@ -214,7 +214,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
   const { data: logsData, error: logsError } = await supabase
     .from("boq_measurement_logs")
     .select(
-      `id, boq_item_id, quantity_delta, note, logged_by, logged_at,
+      `id, boq_item_id, quantity_measured, note, logged_by, logged_at,
        boq_item:boq_items(id, item_number, description, unit, agreed_quantity, rate, item_type),
        profile:profiles(id, full_name, email)`
     )
@@ -234,7 +234,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
       return {
         id: raw.id,
         boq_item_id: raw.boq_item_id,
-        quantity_delta: Number(raw.quantity_delta),
+        quantity_measured: Number(raw.quantity_measured),
         note: raw.note,
         logged_by: raw.logged_by,
         logged_at: raw.logged_at,
@@ -479,14 +479,14 @@ export async function logMeasurement(
   projectId: string,
   input: {
     boq_item_id: string;
-    quantity_delta: number;
+    quantity_measured: number;
     note?: string;
   }
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const { supabase, user } = await getAuthContext(projectId);
 
-    if (typeof input.quantity_delta !== "number" || input.quantity_delta <= 0) {
+    if (typeof input.quantity_measured !== "number" || input.quantity_measured <= 0) {
       return { success: false, error: "Quantity must be greater than 0." };
     }
 
@@ -494,7 +494,7 @@ export async function logMeasurement(
       .from("boq_measurement_logs")
       .insert({
         boq_item_id: input.boq_item_id,
-        quantity_delta: input.quantity_delta,
+        quantity_measured: input.quantity_measured,
         note: input.note?.trim() || null,
         logged_by: user.id,
       });
@@ -520,7 +520,7 @@ export async function updateMeasurementLog(
   projectId: string,
   logId: string,
   input: {
-    quantity_delta?: number;
+    quantity_measured?: number;
     note?: string;
   }
 ): Promise<{ success: boolean; error?: string }> {
@@ -546,8 +546,8 @@ export async function updateMeasurementLog(
     }
 
     const updates: Record<string, unknown> = {};
-    if (input.quantity_delta !== undefined)
-      updates.quantity_delta = input.quantity_delta;
+    if (input.quantity_measured !== undefined)
+      updates.quantity_measured = input.quantity_measured;
     if (input.note !== undefined) updates.note = input.note?.trim() || null;
 
     if (Object.keys(updates).length === 0) {

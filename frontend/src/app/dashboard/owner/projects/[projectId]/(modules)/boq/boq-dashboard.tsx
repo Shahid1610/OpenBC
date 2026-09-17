@@ -44,7 +44,6 @@ function kindLabel(kind: string): string {
     labour: "Labour",
     equipment_hire: "Equipment hire",
     material: "Material",
-    consumable: "Consumable",
   };
   return map[kind] ?? kind;
 }
@@ -59,8 +58,6 @@ function kindPillColor(kind: string): string {
       return "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-400";
     case "material":
       return "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-400";
-    case "consumable":
-      return "bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-400";
     default:
       return "bg-slate-100 text-slate-700";
   }
@@ -89,10 +86,37 @@ export function BoqDashboard({
 }: BoqDashboardProps) {
   const { items, sections, logs, materials, progressMap, estimate, isOwner } = data;
 
-  /* ---- Derived unit list ---- */
+  /* ---- Derived unit list ----
+     The materials catalog is the source of units, but it doesn't guarantee
+     time units (Day/Hour/Month) or the common measurement units exist yet —
+     merge a canonical default set in front, then everything derived from
+     materials, deduped case/format-insensitively. */
   const unitList = useMemo(() => {
+    const DEFAULT_UNITS = [
+      "Cum",
+      "Sqm",
+      "m",
+      "Kg",
+      "Ton",
+      "Nos",
+      "No",
+      "Sqft",
+      "Litre",
+      "Day",
+      "Hour",
+      "Week",
+      "Month",
+    ];
     const fromMaterials = materials.map((m) => m.unit_of_measure);
-    return Array.from(new Set(fromMaterials)).sort();
+    const seen = new Set<string>();
+    const merged: string[] = [];
+    for (const u of [...DEFAULT_UNITS, ...fromMaterials]) {
+      const key = u.trim().toLowerCase().replace(/[.\s]+/g, " ");
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      merged.push(u.trim());
+    }
+    return merged.sort((a, b) => a.localeCompare(b));
   }, [materials]);
 
   /* ---- Section summaries ---- */
@@ -107,7 +131,7 @@ export function BoqDashboard({
 
     return sections.map((section) => {
       const secItems = itemsBySection.get(section.id) ?? [];
-      const agreedFromEst = section.agreed_amount ?? 0;
+      const clientPrice = section.agreed_amount ?? 0;
       let itemsInBoq = 0;
       let valueDone = 0;
       let workCount = 0;
@@ -129,8 +153,8 @@ export function BoqDashboard({
 
       let statusPill: string;
       let statusColor: "green" | "red" | "gray";
-      const diff = itemsInBoq - agreedFromEst;
-      if (Math.abs(diff) < 0.01 || agreedFromEst === 0) {
+      const diff = itemsInBoq - clientPrice;
+      if (Math.abs(diff) < 0.01 || clientPrice === 0) {
         statusPill = "on budget";
         statusColor = "gray";
       } else if (diff > 0) {
@@ -147,8 +171,8 @@ export function BoqDashboard({
         itemCount: secItems.length,
         workCount,
         materialCount,
-        agreedFromEstimate: agreedFromEst,
-        itemsInBoq: itemsInBoq,
+        clientPrice,
+        itemsInBoq,
         valueDone,
         progressPct,
         statusPill,
@@ -232,6 +256,30 @@ export function BoqDashboard({
     label: string;
   } | null>(null);
 
+  /* ---- History rows (for the per-item history modal) ---- */
+  /* §6c: compute running totals chronologically; display newest-first. */
+  const historyRows = useMemo(() => {
+    if (!historyItem) return [];
+    const itemLogs = logs.filter((l) => l.boq_item_id === historyItem.id);
+    const chrono = [...itemLogs].sort(
+      (a, b) => new Date(a.logged_at).getTime() - new Date(b.logged_at).getTime()
+    );
+    let running = 0;
+    return chrono
+      .map((l) => {
+        running += l.quantity_measured;
+        return {
+          log: l,
+          runningTotal: running,
+          progressPct:
+            historyItem.agreed_quantity > 0
+              ? Math.round((running / historyItem.agreed_quantity) * 100)
+              : 0,
+        };
+      })
+      .reverse();
+  }, [historyItem, logs]);
+
   /* ---- Helpers ---- */
   function toggleSection(id: string) {
     setExpandedSections((prev) => {
@@ -265,13 +313,12 @@ export function BoqDashboard({
     return progressMap[item.id]?.measured_quantity ?? 0;
   }
 
-  function getItemLogs(item: BoqItem) {
-    return logs.filter((l) => l.boq_item_id === item.id);
-  }
-
   const openCount = expandedSections.size;
 
   /* ---- RENDER ---- */
+  const dialogSection = itemDialog.sectionId
+    ? sectionSummaries.find((s) => s.section.id === itemDialog.sectionId)
+    : undefined;
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-zinc-950">
       <div className="mx-auto max-w-7xl px-6 py-8">
@@ -499,7 +546,7 @@ export function BoqDashboard({
                       <th className="px-4 py-3 font-medium">Date</th>
                       <th className="px-4 py-3 font-medium">Item</th>
                       <th className="px-4 py-3 font-medium">Type</th>
-                      <th className="px-4 py-3 font-medium">Qty Delta</th>
+                      <th className="px-4 py-3 font-medium">Qty Measured</th>
                       <th className="px-4 py-3 font-medium">Logged By</th>
                       <th className="px-4 py-3 font-medium">Notes</th>
                       <th className="px-4 py-3 font-medium">Actions</th>
@@ -539,7 +586,7 @@ export function BoqDashboard({
                             </span>
                           </td>
                           <td className="px-4 py-3 font-medium tabular-nums">
-                            +{fmtQty(log.quantity_delta)}
+                            +{fmtQty(log.quantity_measured)}
                           </td>
                           <td className="px-4 py-3 text-muted-foreground">
                             {log.profile?.full_name ?? log.profile?.email ?? "—"}
@@ -610,8 +657,9 @@ export function BoqDashboard({
         sectionName={itemDialog.sectionName}
         mode={itemDialog.mode}
         item={itemDialog.item ?? null}
-        materials={materials}
         units={unitList}
+        sectionBudget={dialogSection?.clientPrice ?? 0}
+        currentItemsTotal={dialogSection?.itemsInBoq ?? 0}
         onSuccess={() => window.location.reload()}
       />
 
@@ -629,7 +677,7 @@ export function BoqDashboard({
             logDialog.mode === "edit" && logDialog.existingLog
               ? {
                   id: logDialog.existingLog.id,
-                  quantity_delta: logDialog.existingLog.quantity_delta,
+                  quantity_measured: logDialog.existingLog.quantity_measured,
                   note: logDialog.existingLog.note,
                 }
               : null
@@ -639,7 +687,7 @@ export function BoqDashboard({
         />
       )}
 
-      {/* History Modal */}
+      {/* History Modal — §6c: running totals + progress per row */}
       {historyItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div
@@ -653,8 +701,8 @@ export function BoqDashboard({
                   IT{historyItem.item_number} — {historyItem.description} — History
                 </h3>
                 <p className="text-xs text-muted-foreground">
-                  {getItemLogs(historyItem).length} entry
-                  {getItemLogs(historyItem).length === 1 ? "" : "s"}
+                  {historyRows.length} entry
+                  {historyRows.length === 1 ? "" : "s"}
                 </p>
               </div>
               <button
@@ -667,7 +715,7 @@ export function BoqDashboard({
             </div>
 
             <div className="max-h-[60vh] overflow-y-auto px-6 py-5">
-              {getItemLogs(historyItem).length === 0 ? (
+              {historyRows.length === 0 ? (
                 <p className="py-8 text-center text-sm text-muted-foreground">
                   No measurement entries for this item.
                 </p>
@@ -676,33 +724,44 @@ export function BoqDashboard({
                   <thead>
                     <tr className="border-b text-left text-xs uppercase tracking-wider text-muted-foreground dark:border-zinc-800">
                       <th className="px-2 py-2 font-medium">Date</th>
-                      <th className="px-2 py-2 font-medium">Type</th>
-                      <th className="px-2 py-2 font-medium">Delta</th>
-                      <th className="px-2 py-2 font-medium">Price/Unit</th>
+                      <th className="px-2 py-2 font-medium">Qty Measured</th>
+                      <th className="px-2 py-2 font-medium">Running Total</th>
+                      <th className="px-2 py-2 font-medium">Progress</th>
                       <th className="px-2 py-2 font-medium">Logged By</th>
                       <th className="px-2 py-2 font-medium">Notes</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {getItemLogs(historyItem).map((log) => (
+                    {historyRows.map(({ log, runningTotal, progressPct }) => (
                       <tr
                         key={log.id}
                         className="border-b last:border-0 dark:border-zinc-800"
                       >
                         <td className="whitespace-nowrap px-2 py-2.5 text-muted-foreground">
-                          {new Date(log.logged_at).toLocaleDateString("en-IN")}
-                        </td>
-                        <td className="px-2 py-2.5 capitalize">
-                          {log.boq_item?.item_type === "work" ? "Measure" : "Log Use"}
+                          {new Date(log.logged_at).toLocaleDateString("en-IN", {
+                            day: "numeric",
+                            month: "short",
+                            year: "numeric",
+                          })}{" "}
+                          {new Date(log.logged_at).toLocaleTimeString("en-IN", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
                         </td>
                         <td className="px-2 py-2.5 tabular-nums">
-                          +{fmtQty(log.quantity_delta)}{" "}
+                          +{fmtQty(log.quantity_measured)}{" "}
                           <span className="text-muted-foreground">
                             {historyItem.unit}
                           </span>
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2.5">
-                          ₹{historyItem.rate.toLocaleString("en-IN")}
+                        <td className="px-2 py-2.5 tabular-nums">
+                          {fmtQty(runningTotal)}{" "}
+                          <span className="text-muted-foreground">
+                            {historyItem.unit}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2.5 tabular-nums">
+                          {progressPct}%
                         </td>
                         <td className="px-2 py-2.5 text-muted-foreground">
                           {log.profile?.full_name ?? log.profile?.email ?? "—"}
@@ -840,7 +899,7 @@ function SectionCard({
         </button>
         <div className="flex items-center gap-3">
           <span className="text-xs text-muted-foreground">
-            {formatInr(ss.itemsInBoq)} agreed · {ss.progressPct}% done
+            {formatInr(ss.clientPrice)} agreed · {ss.progressPct}% done
           </span>
           <span
             className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusColorMap[ss.statusColor]}`}
@@ -866,8 +925,8 @@ function SectionCard({
           {/* Stats row */}
           <div className="mb-4 grid grid-cols-4 gap-3">
             <MiniStat
-              label="Agreed (from estimate)"
-              value={formatInr(ss.agreedFromEstimate)}
+              label="Client Price"
+              value={formatInr(ss.clientPrice)}
             />
             <MiniStat
               label="Items in BOQ"

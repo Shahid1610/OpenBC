@@ -943,17 +943,18 @@ export async function changeEstimateStatus(
 |
 | The live `projects` table has RLS enabled and no INSERT policy for the
 | authenticated role, so a direct insert fails with "new row violates
-| row-level security policy". Live DB thus exposes a SECURITY DEFINER RPC,
-| `convert_estimate_to_project(p_estimate_id)`, which performs the
-| conversion server-side: requires the estimate to be confirmed, creates
-| the client if missing, links project_clients, creates one boq_sections
-| row per estimate category (lump_sum -> agreed_amount), and flips the
-| estimate to converted with converted_project_id.
+| row-level security policy". The live DB also ships a broken
+| `convert_estimate_to_project` RPC (it reads estimates.project_id, which
+| does not exist — the column is converted_project_id) that cannot carry the
+| modal's extra project fields anyway.
 |
-| Extra modal fields (labour model, manager, budget, ...) are columns on
-| projects, but the RPC only accepts the estimate id; we apply them as a
-| best-effort UPDATE after conversion and still report success even if the
-| UPDATE is blocked by RLS, since the project itself was created.
+| We therefore call our own SECURITY DEFINER RPC,
+| `convert_estimate_with_details(...)`, which performs the validated insert
+| (bypasses RLS) with all modal fields, and lets the live conversion trigger
+| on the projects insert finalize everything: create the client, link
+| project_clients, create one boq_sections row per estimate category
+| (lump_sum -> agreed_amount), and flip the estimate to converted with
+| converted_project_id.
 |
 |--------------------------------------------------------------------------
 */
@@ -1052,8 +1053,20 @@ export async function convertEstimate(
   }
 
   const { data: convertData, error: convertError } = await supabase.rpc(
-    "convert_estimate_to_project",
-    { p_estimate_id: estimateId }
+    "convert_estimate_with_details",
+    {
+      p_estimate_id: estimateId,
+      p_name: projectName,
+      p_status: status,
+      p_project_type: input.project_type?.trim() || null,
+      p_address: input.address?.trim() || null,
+      p_manager_name: input.manager_name?.trim() || null,
+      p_budget: budget,
+      p_floor_count: floorCount,
+      p_start_date: input.start_date || null,
+      p_target_completion_date: input.target_completion_date || null,
+      p_labour_model: input.labour_model,
+    }
   )
 
   if (convertError) {
@@ -1061,77 +1074,16 @@ export async function convertEstimate(
     return { success: false, error: convertError.message }
   }
 
-  // The RPC return shape is not documented; prefer whatever id it exposes,
-  // otherwise fall back to the converted_project_id the live trigger sets.
-  const converted = convertData as {
-    project_id?: string
-    id?: string
-  } | null
-
-  let projectId: string | null | undefined =
-    converted?.project_id ?? converted?.id ?? null
-
-  if (!projectId) {
-    const { data: after } = await supabase
-      .from("estimates")
-      .select("converted_project_id")
-      .eq("id", estimateId)
-      .eq("organization_id", organizationId)
-      .maybeSingle()
-
-    projectId = after?.converted_project_id
-  }
+  const projectId =
+    typeof convertData === "string"
+      ? convertData
+      : (convertData as { id?: string } | null)?.id ?? undefined
 
   if (!projectId) {
     return {
       success: false,
       error: "Estimate was converted but the resulting project could not be determined.",
     }
-  }
-
-  // Best-effort: apply the modal's optional project fields. The conversion
-  // RPC only accepts the estimate id, and these columns sit on projects, so
-  // a follow-up UPDATE is needed. If RLS blocks it, the project still
-  // exists — don't fail the whole conversion over cosmetic fields.
-  const projectPatch: Record<string, unknown> = {
-    name: projectName,
-    status,
-    labour_model: input.labour_model,
-  }
-
-  if (input.project_type?.trim()) {
-    projectPatch["project_type"] = input.project_type.trim()
-  }
-  if (input.address?.trim()) {
-    projectPatch["address"] = input.address.trim()
-  }
-  if (input.manager_name?.trim()) {
-    projectPatch["manager_name"] = input.manager_name.trim()
-  }
-  if (budget !== null) {
-    projectPatch["budget"] = budget
-  }
-  if (floorCount !== null) {
-    projectPatch["floor_count"] = floorCount
-  }
-  if (input.start_date) {
-    projectPatch["start_date"] = input.start_date
-  }
-  if (input.target_completion_date) {
-    projectPatch["target_completion_date"] = input.target_completion_date
-  }
-
-  const { error: patchError } = await supabase
-    .from("projects")
-    .update(projectPatch)
-    .eq("id", projectId)
-    .eq("organization_id", organizationId)
-
-  if (patchError) {
-    console.warn(
-      "convertEstimate: extra project fields could not be applied:",
-      patchError.message
-    )
   }
 
   revalidatePath("/dashboard/owner/estimation")

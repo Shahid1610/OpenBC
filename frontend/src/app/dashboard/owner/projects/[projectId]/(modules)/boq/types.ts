@@ -3,8 +3,7 @@ export type BoqItemKind =
   | "work"
   | "labour"
   | "equipment_hire"
-  | "material"
-  | "consumable";
+  | "material";
 
 export interface BoqSection {
   id: string;
@@ -54,7 +53,7 @@ export interface BoqItem {
 export interface BoqMeasurementLog {
   id: string;
   boq_item_id: string;
-  quantity_delta: number;
+  quantity_measured: number;
   note: string | null;
   logged_by: string | null;
   logged_at: string;
@@ -98,7 +97,7 @@ export interface SectionSummary {
   itemCount: number;
   workCount: number;
   materialCount: number;
-  agreedFromEstimate: number;
+  clientPrice: number;
   itemsInBoq: number;
   valueDone: number;
   progressPct: number;

@@ -1,20 +1,105 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { IconX, IconTag, IconPackage } from "@tabler/icons-react";
-import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial } from "./types";
+import { IconX, IconTag, IconPackage, IconAlertTriangle } from "@tabler/icons-react";
+import type { BoqItem, BoqItemType, BoqItemKind } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
 
 const WORK_KINDS: { value: BoqItemKind; label: string }[] = [
-  { value: "work", label: "Work" },
   { value: "labour", label: "Labour" },
   { value: "equipment_hire", label: "Equipment hire" },
 ];
 
-const MATERIAL_KINDS: { value: BoqItemKind; label: string }[] = [
-  { value: "material", label: "Material" },
-  { value: "consumable", label: "Consumable" },
+/* 'work' is valid in the backing enum (legacy rows may still use it) but is no
+   longer selectable in the form, so new "Work done" items default to Labour. */
+const DEFAULT_WORK_KIND: BoqItemKind = WORK_KINDS[0].value;
+
+/* Unit prioritizing per kind — the shared unit list is reused as-is, just
+   reordered so the units that fit each kind are easy to find:
+   Work            -> measurement units (Cum, Sqm, m, Kg, Nos, ...)
+   Labour          -> Day / Month (person-days/months)
+   Equipment hire  -> Day / Hour / Week / Month (time hired) */
+const WORK_UNIT_PRIORITY = [
+  "cum",
+  "cu m",
+  "cu.m",
+  "cu. m",
+  "sqm",
+  "sq m",
+  "sq.m",
+  "sq. m",
+  "m",
+  "mtr",
+  "mtrs",
+  "metre",
+  "meters",
+  "metres",
+  "kg",
+  "ton",
+  "tons",
+  "t",
+  "nos",
+  "no",
+  "sqft",
+  "sq ft",
+  "litre",
+  "litres",
+  "liter",
+  "liters",
+  "l",
+  "pcs",
+  "pc",
+  "piece",
+  "pieces",
+  "bundle",
+  "bundles",
+  "roll",
+  "rolls",
+  "each",
 ];
+const LABOUR_UNIT_PRIORITY = ["day", "days", "hour", "hours", "month", "months"];
+const EQUIPMENT_UNIT_PRIORITY = ["day", "days", "hour", "hours", "week", "weeks", "month", "months"];
+
+/* Time units are only ever valid for Labour / Equipment hire kinds — they are
+   filtered OUT of the unit list for Work / Material items and vica-versa. */
+const TIME_UNIT_KEYS = new Set([
+  "day",
+  "days",
+  "hour",
+  "hours",
+  "week",
+  "weeks",
+  "month",
+  "months",
+]);
+
+const TIME_UNIT_LABELS: Record<string, string> = {
+  day: "Days",
+  days: "Days",
+  hour: "Hours",
+  hours: "Hours",
+  week: "Weeks",
+  weeks: "Weeks",
+  month: "Months",
+  months: "Months",
+};
+
+function normalizeUnit(u: string): string {
+  return u.trim().toLowerCase().replace(/[.\s]+/g, " ");
+}
+
+function prioritizedUnits(units: string[], priority: string[]): string[] {
+  const normalizedPriority = priority.map(normalizeUnit);
+  const matched = units.filter((u) => normalizedPriority.includes(normalizeUnit(u)));
+  const rest = units.filter((u) => !normalizedPriority.includes(normalizeUnit(u)));
+  return [...matched, ...rest];
+}
+
+function formatInr(value: number): string {
+  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)}Cr`;
+  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(1)}L`;
+  return `₹${Math.round(value).toLocaleString("en-IN")}`;
+}
 
 interface BoqItemDialogProps {
   open: boolean;
@@ -24,8 +109,11 @@ interface BoqItemDialogProps {
   sectionName: string;
   mode: "add" | "edit";
   item?: BoqItem | null;
-  materials: BoqMaterial[];
   units: string[];
+  /* sectionBudget = the section's agreed amount (client price);
+     currentItemsTotal = sum of agreed amounts of the items already in it. */
+  sectionBudget: number;
+  currentItemsTotal: number;
   onSuccess: () => void;
 }
 
@@ -37,53 +125,55 @@ export function BoqItemDialog({
   sectionName,
   mode,
   item,
-  materials,
   units,
+  sectionBudget,
+  currentItemsTotal,
   onSuccess,
 }: BoqItemDialogProps) {
   const [itemType, setItemType] = useState<BoqItemType>(
     item?.item_type ?? "work"
   );
-  const [kind, setKind] = useState<BoqItemKind>(item?.kind ?? "work");
+  const [kind, setKind] = useState<BoqItemKind>(
+    item?.kind ?? DEFAULT_WORK_KIND
+  );
   const [description, setDescription] = useState(item?.description ?? "");
   const [unit, setUnit] = useState(item?.unit ?? "");
   const [agreedQty, setAgreedQty] = useState<string>(
     item?.agreed_quantity?.toString() ?? ""
   );
   const [rate, setRate] = useState<string>(item?.rate?.toString() ?? "");
-  const [materialId, setMaterialId] = useState<string>(
-    item?.material_id ?? ""
-  );
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showBudgetWarning, setShowBudgetWarning] = useState(false);
+  const [budgetAccepted, setBudgetAccepted] = useState(false);
 
   useEffect(() => {
     if (open) {
       setItemType(item?.item_type ?? "work");
-      setKind(item?.kind ?? "work");
+      setKind(item?.kind ?? DEFAULT_WORK_KIND);
       setDescription(item?.description ?? "");
       setUnit(item?.unit ?? "");
       setAgreedQty(item?.agreed_quantity?.toString() ?? "");
       setRate(item?.rate?.toString() ?? "");
-      setMaterialId(item?.material_id ?? "");
       setError(null);
+      setShowBudgetWarning(false);
+      setBudgetAccepted(false);
     }
   }, [open, item]);
 
-  /* Reset kind when item_type changes */
+  /* Reset kind when item_type changes — material items always have
+     kind = 'material' ('consumable' was removed from the backing enum,
+     so there is nothing to choose between for material rows). */
   useEffect(() => {
-    if (itemType === "work") {
-      if (!WORK_KINDS.some((k) => k.value === kind)) {
-        setKind("work");
-      }
-    } else {
-      if (!MATERIAL_KINDS.some((k) => k.value === kind)) {
-        setKind("material");
-      }
+    if (itemType === "material") {
+      setKind("material");
+    } else if (kind !== "work" && !WORK_KINDS.some((k) => k.value === kind)) {
+      /* 'work' is preserved silently when editing a legacy row so an edit
+         doesn't silently rewrite its kind to Labour; it just shows no chip. */
+      setKind(DEFAULT_WORK_KIND);
     }
   }, [itemType, kind]);
-
   if (!open) return null;
 
   const parsedQty = parseFloat(agreedQty);
@@ -92,7 +182,45 @@ export function BoqItemDialog({
     !isNaN(parsedQty) && parsedQty > 0 && !isNaN(parsedRate)
       ? parsedQty * parsedRate
       : 0;
-  const kinds = itemType === "work" ? WORK_KINDS : MATERIAL_KINDS;
+
+  /* Per-kind unit list — the shared list is FILTERED, not just reordered:
+     Labour / Equipment hire only get time units (Day/Hour/Week/Month),
+     Work / Material only get measurement units (Kg, Cum, Nos, ...). No
+     "kg" or "bricks" on a labour item, no "Day" on a material item. */
+  const isTimeKind = kind === "labour" || kind === "equipment_hire";
+  const kindFilteredUnits = isTimeKind
+    ? units.filter((u) => TIME_UNIT_KEYS.has(normalizeUnit(u)))
+    : units.filter((u) => !TIME_UNIT_KEYS.has(normalizeUnit(u)));
+  const unitOptions = isTimeKind
+    ? prioritizedUnits(
+        kindFilteredUnits,
+        kind === "labour" ? LABOUR_UNIT_PRIORITY : EQUIPMENT_UNIT_PRIORITY
+      )
+    : prioritizedUnits(kindFilteredUnits, WORK_UNIT_PRIORITY);
+
+  /* Agreed-quantity placeholder adapts to the selected unit for every work
+     type kind — Labour ("Days of labour"), Equipment hire ("Days hired"),
+     Work with a time unit ("Days of work"); measurement units keep "0". */
+  const normalizedSelectedUnit = normalizeUnit(unit);
+  const timeUnitLabel = TIME_UNIT_LABELS[normalizedSelectedUnit];
+  const quantityPlaceholder =
+    itemType === "material" || !timeUnitLabel
+      ? "0"
+      : kind === "labour"
+        ? `${timeUnitLabel} of labour`
+        : kind === "equipment_hire"
+          ? `${timeUnitLabel} hired`
+          : `${timeUnitLabel} of work`;
+
+  /* Budget check: in edit mode subtract the item's own current amount so we
+     measure the net effect of the change, not the double-counted row. */
+  const existingExcludingEdit =
+    mode === "edit" && item
+      ? Math.max(0, currentItemsTotal - (item.agreed_amount ?? 0))
+      : currentItemsTotal;
+  const projectedTotal = existingExcludingEdit + lineAmount;
+  const exceedsBudget = sectionBudget > 0 && projectedTotal > sectionBudget;
+  const overAmount = projectedTotal - sectionBudget;
 
   function formatCurrency(v: number): string {
     return `₹${Math.round(v).toLocaleString("en-IN")}`;
@@ -116,6 +244,14 @@ export function BoqItemDialog({
       return;
     }
 
+    /* Budget-overrun gate: if this item pushes the section past its agreed
+       budget, ask first — default is to NOT proceed. */
+    if (exceedsBudget && !budgetAccepted) {
+      setShowBudgetWarning(true);
+      setError(null);
+      return;
+    }
+
     setSaving(true);
     setError(null);
 
@@ -127,7 +263,6 @@ export function BoqItemDialog({
       rate: parsedRate,
       item_type: itemType,
       kind,
-      material_id: materialId || null,
     };
 
     const result =
@@ -142,6 +277,13 @@ export function BoqItemDialog({
     } else {
       setError(result.error ?? "Something went wrong.");
     }
+  }
+
+  function continueAnyway() {
+    setBudgetAccepted(true);
+    setShowBudgetWarning(false);
+    setError(null);
+    void handleSubmit();
   }
 
   const title =
@@ -190,24 +332,29 @@ export function BoqItemDialog({
             />
           </div>
 
-          {/* Kind selector */}
-          <label className="mb-2 block text-sm font-medium">Kind</label>
-          <div className="mb-5 flex gap-2">
-            {kinds.map((k) => (
-              <button
-                key={k.value}
-                type="button"
-                onClick={() => setKind(k.value)}
-                className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-                  kind === k.value
-                    ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400"
-                    : "bg-slate-100 text-muted-foreground hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700"
-                }`}
-              >
-                {k.label}
-              </button>
-            ))}
-          </div>
+          {/* Kind selector — only for Work done items; material rows have a
+              single legal kind ('material') so no selector is rendered */}
+          {itemType === "work" && (
+            <>
+              <label className="mb-2 block text-sm font-medium">Kind</label>
+              <div className="mb-5 flex gap-2">
+                {WORK_KINDS.map((k) => (
+                  <button
+                    key={k.value}
+                    type="button"
+                    onClick={() => setKind(k.value)}
+                    className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
+                      kind === k.value
+                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400"
+                        : "bg-slate-100 text-muted-foreground hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700"
+                    }`}
+                  >
+                    {k.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
 
           {/* Description */}
           <div className="mb-4">
@@ -231,7 +378,7 @@ export function BoqItemDialog({
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
               >
                 <option value="">Select unit</option>
-                {units.map((u) => (
+                {unitOptions.map((u) => (
                   <option key={u} value={u}>
                     {u}
                   </option>
@@ -249,7 +396,7 @@ export function BoqItemDialog({
                 value={agreedQty}
                 onChange={(e) => setAgreedQty(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-                placeholder="0"
+                placeholder={quantityPlaceholder}
               />
             </div>
           </div>
@@ -270,27 +417,6 @@ export function BoqItemDialog({
             />
           </div>
 
-          {/* Material link (optional) */}
-          {itemType === "material" && (
-            <div className="mb-4">
-              <label className="mb-1.5 block text-sm font-medium">
-                Link Material <span className="text-muted-foreground">(optional)</span>
-              </label>
-              <select
-                value={materialId}
-                onChange={(e) => setMaterialId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-              >
-                <option value="">None</option>
-                {materials.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({m.unit_of_measure})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
           {/* Line Amount (read-only) */}
           <div className="rounded-lg bg-slate-50 px-4 py-3 dark:bg-zinc-800/50">
             <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
@@ -300,6 +426,40 @@ export function BoqItemDialog({
               {formatCurrency(lineAmount)}
             </p>
           </div>
+
+          {/* Budget-overrun warning — blocks save until the user explicitly
+              chooses to proceed (or reviews/cancels). */}
+          {showBudgetWarning && exceedsBudget && (
+            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 dark:border-red-900/40 dark:bg-red-900/10">
+              <p className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
+                <IconAlertTriangle className="h-4 w-4 shrink-0" />
+                This item exceeds the section budget
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-red-600/90 dark:text-red-400/90">
+                Budget: {formatInr(sectionBudget)} · Section total after adding:{" "}
+                {formatInr(projectedTotal)} ({formatInr(overAmount)} over)
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Do you want to proceed even after going over the budget?
+              </p>
+              <div className="mt-3 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBudgetWarning(false)}
+                  className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-red-100 dark:border-red-900/40 dark:bg-zinc-900 dark:hover:bg-red-900/20"
+                >
+                  Review item
+                </button>
+                <button
+                  type="button"
+                  onClick={continueAnyway}
+                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-red-700"
+                >
+                  Continue anyway
+                </button>
+              </div>
+            </div>
+          )}
 
           {error && (
             <p className="mt-3 text-sm text-red-600">{error}</p>
@@ -317,7 +477,7 @@ export function BoqItemDialog({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || showBudgetWarning}
             onClick={handleSubmit}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
