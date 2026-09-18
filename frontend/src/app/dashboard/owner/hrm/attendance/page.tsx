@@ -1,6 +1,15 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import BackToDashboard from "@/components/shared/back-to-dashboard";
+import { AttendanceClient } from "./attendance-client";
+import {
+  getDailyAttendanceData,
+  getLeaveRecords,
+  getAttendanceHistoryData,
+  getAbsentRecords,
+  getHrmSettings,
+  getStaffDirectoryData,
+} from "../actions";
 
 export default async function HrmAttendancePage() {
   const supabase = await createClient();
@@ -25,20 +34,36 @@ export default async function HrmAttendancePage() {
     redirect("/dashboard");
   }
 
+  const todayStr = new Date().toISOString().split("T")[0];
+  const thisMonthStr = todayStr.slice(0, 7);
+
+  const [dailyData, leaves, history, absents, settings, staffData] =
+    await Promise.all([
+      getDailyAttendanceData(todayStr),
+      getLeaveRecords(),
+      getAttendanceHistoryData({ month: thisMonthStr }),
+      getAbsentRecords({ month: thisMonthStr }),
+      getHrmSettings(),
+      getStaffDirectoryData(),
+    ]);
+
+  const allEmployees = [
+    ...staffData.activeEmployees,
+    ...staffData.formerEmployees,
+  ];
+
   return (
-    <div className="p-6">
+    <div className="p-6 max-w-7xl mx-auto space-y-6">
       <BackToDashboard />
-      <div className="mt-4 rounded-xl border bg-card p-8 shadow-sm">
-        <h1 className="text-2xl font-bold">
-          HRM Attendance
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Track staff attendance and working hours.
-        </p>
-        <div className="mt-6 rounded-lg border border-dashed bg-muted/40 p-6 text-center text-sm text-muted-foreground">
-          HRM Attendance module under construction
-        </div>
-      </div>
+      <AttendanceClient
+        initialDate={todayStr}
+        initialDailyData={dailyData}
+        initialLeaves={leaves}
+        initialHistory={history}
+        initialAbsents={absents}
+        initialSettings={settings}
+        allEmployees={allEmployees}
+      />
     </div>
   );
 }
