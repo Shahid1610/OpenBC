@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import BackToDashboard from "@/components/shared/back-to-dashboard";
+import { PayrollClient } from "./payroll-client";
+import { getPayrollData } from "../actions";
 
 export default async function HrmPayrollPage() {
   const supabase = await createClient();
@@ -25,20 +27,19 @@ export default async function HrmPayrollPage() {
     redirect("/dashboard");
   }
 
+  // Load previous month payroll by default
+  const payrollData = await getPayrollData();
+
   return (
-    <div className="p-6">
+    <div className="p-6 max-w-7xl mx-auto space-y-6">
       <BackToDashboard />
-      <div className="mt-4 rounded-xl border bg-card p-8 shadow-sm">
-        <h1 className="text-2xl font-bold">
-          Payroll
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Manage staff salaries, payslips, and payroll runs.
-        </p>
-        <div className="mt-6 rounded-lg border border-dashed bg-muted/40 p-6 text-center text-sm text-muted-foreground">
-          Payroll module under construction
-        </div>
-      </div>
+      <PayrollClient
+        initialTargetMonth={payrollData.targetMonth}
+        initialPayroll={payrollData.payroll}
+        initialItems={payrollData.items}
+        initialStats={payrollData.stats}
+        initialSettings={payrollData.settings}
+      />
     </div>
   );
 }
