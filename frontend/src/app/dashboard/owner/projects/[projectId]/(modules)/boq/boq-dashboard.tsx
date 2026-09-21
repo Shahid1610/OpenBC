@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   IconArrowLeft,
   IconChevronRight,
@@ -19,10 +20,18 @@ import type {
   BoqMeasurementLog,
   BoqItemType,
   SectionSummary,
+  BoqMaterialCapture,
 } from "./types";
 import { BoqItemDialog } from "./boq-item-dialog";
 import { MeasurementLogDialog } from "./measurement-log-dialog";
-import { deleteBoqItem, deleteMeasurementLog } from "./actions";
+import {
+  deleteBoqItem,
+  deleteMeasurementLog,
+  applyMaterialCapture,
+  skipMaterialCapture,
+  unskipMaterialCapture,
+  undoCaptureApplication,
+} from "./actions";
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -84,7 +93,7 @@ export function BoqDashboard({
   projectName,
   data,
 }: BoqDashboardProps) {
-  const { items, sections, logs, materials, progressMap, estimate, isOwner } = data;
+  const { items, sections, logs, materials, inventoryMaterials, progressMap, estimate, isOwner, captures } = data;
 
   /* ---- Derived unit list ----
      The materials catalog is the source of units, but it doesn't guarantee
@@ -386,6 +395,13 @@ export function BoqDashboard({
           </p>
         </div>
 
+        {/* Stock -> BOQ panel */}
+        <StockToBoqPanel
+          projectId={projectId}
+          captures={captures}
+          isOwner={isOwner}
+        />
+
         {/* Overall Progress Card */}
         <div className="mb-6 rounded-xl border border-slate-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
           <div className="mb-3 flex items-center justify-between">
@@ -494,6 +510,7 @@ export function BoqDashboard({
               <SectionCard
                 key={ss.section.id}
                 ss={ss}
+                projectId={projectId}
                 expanded={expandedSections.has(ss.section.id)}
                 onToggle={() => toggleSection(ss.section.id)}
                 isOwner={isOwner}
@@ -586,7 +603,10 @@ export function BoqDashboard({
                             </span>
                           </td>
                           <td className="px-4 py-3 font-medium tabular-nums">
-                            +{fmtQty(log.quantity_measured)}
+                            +{fmtQty(log.quantity_measured)}{" "}
+                            <span className="text-muted-foreground">
+                              {log.boq_item?.unit}
+                            </span>
                           </td>
                           <td className="px-4 py-3 text-muted-foreground">
                             {log.profile?.full_name ?? log.profile?.email ?? "—"}
@@ -658,6 +678,7 @@ export function BoqDashboard({
         mode={itemDialog.mode}
         item={itemDialog.item ?? null}
         units={unitList}
+        linkableMaterials={inventoryMaterials}
         sectionBudget={dialogSection?.clientPrice ?? 0}
         currentItemsTotal={dialogSection?.itemsInBoq ?? 0}
         onSuccess={() => window.location.reload()}
@@ -848,6 +869,7 @@ function StatPill({
 
 function SectionCard({
   ss,
+  projectId,
   expanded,
   onToggle,
   isOwner,
@@ -859,6 +881,7 @@ function SectionCard({
   getProgress,
 }: {
   ss: SectionSummary;
+  projectId: string;
   expanded: boolean;
   onToggle: () => void;
   isOwner: boolean;
@@ -1059,19 +1082,16 @@ function SectionCard({
                             <IconHistory className="h-4 w-4" />
                           </button>
 
-                          {/* Request — TODO: wire to Procurement New Material Request modal.
-                              Per scope decision, the modal (material-request-dialog.tsx) does not
-                              exist yet; this button is stubbed. When wired, pass boq_item_id and
-                              only render on item_type='material' rows (already the case here). */}
+                          {/* Request — navigate to the Procurement module
+                              (Material Requests tab) for this item. */}
                           {!isWork && (
-                            <button
-                              type="button"
-                              disabled
-                              title="Request will be wired to the Procurement New Material Request modal"
-                              className="inline-flex cursor-not-allowed items-center gap-1 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700 opacity-50 dark:bg-amber-900/20 dark:text-amber-400"
+                            <a
+                              href={`/dashboard/owner/projects/${projectId}/procurement`}
+                              title="Create a material request in Procurement"
+                              className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700 transition hover:bg-amber-100 dark:bg-amber-900/20 dark:text-amber-400 dark:hover:bg-amber-900/30"
                             >
                               Request
-                            </button>
+                            </a>
                           )}
 
                           {/* Edit */}
@@ -1116,6 +1136,435 @@ function MiniStat({ label, value }: { label: string; value: string }) {
         {label}
       </p>
       <p className="mt-0.5 text-sm font-semibold tabular-nums">{value}</p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Stock -> BOQ panel                                                 */
+/* ------------------------------------------------------------------ */
+
+interface StockToBoqPanelProps {
+  projectId: string;
+  captures: BoqMaterialCapture[];
+  isOwner: boolean;
+}
+
+function StockToBoqPanel({
+  projectId,
+  captures,
+  isOwner,
+}: StockToBoqPanelProps) {
+  const router = useRouter();
+  const [expanded, setExpanded] = useState(true);
+  const [notice, setNotice] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  const actionable = captures.filter(
+    (c) => c.status !== "skipped" && c.pendingQuantity > 0.0001
+  );
+  const applied = captures.filter(
+    (c) => c.status === "applied" && c.pendingQuantity <= 0.0001
+  );
+  const skipped = captures.filter((c) => c.status === "skipped");
+
+  if (captures.length === 0) return null;
+
+  async function handleUndo(applicationId: string) {
+    const result = await undoCaptureApplication(projectId, applicationId);
+
+    if (!result.success) {
+      setNotice({ type: "error", message: result.error ?? "Undo failed." });
+      return;
+    }
+
+    setNotice({
+      type: "success",
+      message:
+        "Application undone — the measurement log was removed and the delivery is back in the queue.",
+    });
+    router.refresh();
+  }
+
+  async function handleUnskip(captureId: string) {
+    const result = await unskipMaterialCapture(projectId, captureId);
+
+    if (!result.success) {
+      setNotice({ type: "error", message: result.error ?? "Restore failed." });
+      return;
+    }
+
+    setNotice({
+      type: "success",
+      message: "Delivery restored to the pending queue.",
+    });
+    router.refresh();
+  }
+
+  return (
+    <div className="mb-6 overflow-hidden rounded-xl border border-amber-200 bg-white dark:border-amber-900/50 dark:bg-zinc-900">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left"
+      >
+        <div className="flex items-center gap-3">
+          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400">
+            <IconPackage className="h-5 w-5" />
+          </span>
+
+          <div>
+            <h2 className="text-sm font-semibold">
+              Stock pending BOQ update
+            </h2>
+
+            <p className="text-xs text-muted-foreground">
+              {actionable.length > 0
+                ? `${actionable.length} delivered material${
+                    actionable.length === 1 ? "" : "s"
+                  } ready to apply to a BOQ material line`
+                : "No pending deliveries"}
+            </p>
+          </div>
+        </div>
+
+        <span className="text-xs text-muted-foreground">
+          {expanded ? "Hide ▲" : "Show ▼"}
+        </span>
+      </button>
+
+      {expanded && (
+        <div className="border-t border-amber-200/60 px-5 py-4 dark:border-amber-900/40">
+          {notice && (
+            <div
+              className={`mb-4 rounded-lg border px-3 py-2 text-sm ${
+                notice.type === "error"
+                  ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-400"
+                  : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+              }`}
+            >
+              {notice.message}
+            </div>
+          )}
+
+          {actionable.length === 0 &&
+            applied.length === 0 &&
+            skipped.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                No stock deliveries have been recorded for this project yet.
+              </p>
+            )}
+
+          {actionable.length > 0 && (
+            <div className="space-y-3">
+              {actionable.map((capture) => (
+                <CaptureRow
+                  key={capture.id}
+                  projectId={projectId}
+                  capture={capture}
+                  isOwner={isOwner}
+                  onDone={router.refresh}
+                  onNotice={setNotice}
+                />
+              ))}
+            </div>
+          )}
+
+          {applied.length > 0 && (
+            <div className="mt-5">
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Recently applied
+              </h3>
+
+              <div className="space-y-2">
+                {applied.map((capture) => (
+                  <div
+                    key={capture.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 dark:border-zinc-800"
+                  >
+                    <div className="flex items-center gap-2 text-sm">
+                      <span className="font-medium">
+                        {capture.materialName}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {fmtQty(capture.quantity)} {capture.unit}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {capture.applications.map((app) => (
+                        <span
+                          key={app.id}
+                          className="inline-flex items-center gap-1.5 rounded bg-emerald-50 px-2 py-1 text-xs text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                        >
+                          {fmtQty(app.quantity)} →{" "}
+                          {app.boq_item?.description ?? "item"}
+                          {isOwner && (
+                            <button
+                              type="button"
+                              title="Undo application"
+                              onClick={() => handleUndo(app.id)}
+                              className="rounded p-0.5 text-emerald-600 hover:bg-emerald-100 dark:text-emerald-400 dark:hover:bg-emerald-900/40"
+                            >
+                              <IconX className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {skipped.length > 0 && (
+            <div className="mt-5">
+              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Skipped / parked
+              </h3>
+
+              <div className="space-y-2">
+                {skipped.map((capture) => (
+                  <div
+                    key={capture.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2 dark:border-zinc-800"
+                  >
+                    <div className="flex items-center gap-2 text-sm">
+                      <span className="font-medium">
+                        {capture.materialName}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {fmtQty(capture.quantity)} {capture.unit}
+                      </span>
+                    </div>
+
+                    {isOwner && (
+                      <button
+                        type="button"
+                        onClick={() => handleUnskip(capture.id)}
+                        className="text-xs font-medium text-blue-600 underline-offset-2 hover:underline dark:text-blue-400"
+                      >
+                        Restore to queue
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface CaptureRowProps {
+  projectId: string;
+  capture: BoqMaterialCapture;
+  isOwner: boolean;
+  onDone: () => void;
+  onNotice: (notice: {
+    type: "success" | "error";
+    message: string;
+  } | null) => void;
+}
+
+function CaptureRow({
+  projectId,
+  capture,
+  isOwner,
+  onDone,
+  onNotice,
+}: CaptureRowProps) {
+  const [candidateId, setCandidateId] = useState(
+    capture.candidates[0]?.id ?? ""
+  );
+  const [qty, setQty] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const candidate = capture.candidates.find(
+    (c) => c.id === candidateId
+  );
+
+  const maxQty = Math.min(
+    capture.pendingQuantity,
+    candidate ? candidate.remainingAllowed : 0
+  );
+
+  function pickCandidate(id: string) {
+    setCandidateId(id);
+    const cand = capture.candidates.find((c) => c.id === id);
+    const max = Math.min(
+      capture.pendingQuantity,
+      cand ? cand.remainingAllowed : 0
+    );
+    setQty(max > 0 ? String(max) : "");
+  }
+
+  async function handleApply() {
+    if (!candidate || !candidateId) {
+      onNotice({
+        type: "error",
+        message: "Select a BOQ line item to apply to.",
+      });
+      return;
+    }
+
+    const value = Number(qty);
+
+    if (!Number.isFinite(value) || value <= 0) {
+      onNotice({
+        type: "error",
+        message: "Quantity must be greater than 0.",
+      });
+      return;
+    }
+
+    if (value > maxQty + 0.0001) {
+      onNotice({
+        type: "error",
+        message: `Only ${maxQty} can be applied right now — line remaining vs unapplied delivery.`,
+      });
+      return;
+    }
+
+    setBusy(true);
+    const result = await applyMaterialCapture(
+      projectId,
+      capture.id,
+      candidateId,
+      value
+    );
+    setBusy(false);
+
+    if (!result.success || result.applied === undefined) {
+      onNotice({ type: "error", message: result.error ?? "Apply failed." });
+      return;
+    }
+
+    const forLater = result.forLater ?? 0;
+
+    onNotice({
+      type: "success",
+      message:
+        forLater > 0
+          ? `Applied ${result.applied} — ${forLater} kept pending (line is now fully measured).`
+          : `Applied ${result.applied} to the BOQ.`,
+    });
+    onDone();
+  }
+
+  async function handleSkip() {
+    setBusy(true);
+    const result = await skipMaterialCapture(projectId, capture.id);
+    setBusy(false);
+
+    if (!result.success) {
+      onNotice({ type: "error", message: result.error ?? "Skip failed." });
+      return;
+    }
+
+    onNotice({
+      type: "success",
+      message: "Delivery skipped — stays stored until needed.",
+    });
+    onDone();
+  }
+
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-900/40">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-semibold">{capture.materialName}</span>
+
+          <span className="rounded bg-white px-2 py-0.5 font-mono text-xs text-muted-foreground dark:bg-zinc-800">
+            {fmtQty(capture.pendingQuantity)} {capture.unit} pending
+          </span>
+
+          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-muted-foreground dark:bg-zinc-800">
+            {capture.source === "grn" ? "GRN" : "Add Stock"}
+          </span>
+
+          {capture.transactionNumber && (
+            <span className="font-mono text-xs text-muted-foreground">
+              {capture.transactionNumber}
+            </span>
+          )}
+
+          {capture.referenceNumber && (
+            <span className="font-mono text-xs text-muted-foreground">
+              {capture.referenceNumber}
+            </span>
+          )}
+
+          <span className="text-xs text-muted-foreground">
+            {capture.createdAt
+              ? new Date(capture.createdAt).toLocaleDateString("en-IN")
+              : ""}
+          </span>
+        </div>
+
+        {isOwner && (
+          <button
+            type="button"
+            onClick={handleSkip}
+            disabled={busy}
+            className="text-xs font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline disabled:opacity-40"
+          >
+            Skip
+          </button>
+        )}
+      </div>
+
+      {!isOwner ? (
+        <p className="mt-3 text-sm text-muted-foreground">
+          The owner can apply this delivery to a BOQ material line.
+        </p>
+      ) : capture.candidates.length === 0 ? (
+        <p className="mt-3 text-sm text-muted-foreground">
+          No BOQ material line uses this material yet — add one in the Items
+          tab (type: Material used) and link this catalog material using the
+          Link catalog material picker.
+        </p>
+      ) : (
+        <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_150px_auto]">
+          <select
+            value={candidateId}
+            onChange={(e) => pickCandidate(e.target.value)}
+            disabled={busy}
+            className="w-full rounded-lg border bg-white px-2.5 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-800"
+          >
+            {capture.candidates.map((c) => (
+              <option key={c.id} value={c.id}>
+                #{c.itemNumber} {c.description} (remaining {fmtQty(c.remainingAllowed)} {c.unit})
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="number"
+            min={0.01}
+            step="any"
+            value={qty}
+            onChange={(e) => setQty(e.target.value)}
+            disabled={busy}
+            placeholder={`max ${fmtQty(maxQty)}`}
+            className="w-full rounded-lg border bg-white px-2.5 py-1.5 text-right text-sm tabular-nums dark:border-zinc-700 dark:bg-zinc-800"
+          />
+
+          <button
+            type="button"
+            onClick={handleApply}
+            disabled={busy || maxQty <= 0.0001}
+            className="inline-flex items-center justify-center rounded-lg bg-emerald-600 px-4 py-1.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-40"
+          >
+            {busy ? "Applying..." : "Apply to BOQ"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
