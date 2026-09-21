@@ -12,6 +12,9 @@ import type {
   EstimateReference,
   BoqItemType,
   BoqItemKind,
+  BoqMaterialCapture,
+  BoqCaptureCandidate,
+  BoqCaptureApplication,
 } from "./types";
 
 /* ------------------------------------------------------------------ */
@@ -246,11 +249,29 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
   /* 6. Materials catalog (for unit dropdown + material links) */
   const { data: materialsData } = await supabase
     .from("materials")
-    .select("id, item_code, name, unit_of_measure")
+    .select("id, item_code, name, unit_of_measure, standard_unit_cost")
     .eq("organization_id", organizationId)
     .order("name", { ascending: true });
 
   const materials: BoqMaterial[] = (materialsData as BoqMaterial[]) ?? [];
+
+  /* 6b. Inventory materials = catalog subset that actually appears in this
+   *     project's site_inventory (i.e. "materials on the inventory module").
+   *     The link-material picker limits choices to these; the full catalog
+   *     (materials) stays available for the unit dropdown. */
+  const { data: stockRows } = await supabase
+    .from("site_inventory")
+    .select("material_id")
+    .eq("project_id", projectId);
+
+  const stockMaterialIds = new Set(
+    ((stockRows as Array<{ material_id: string }> | null) ?? []).map(
+      (r) => r.material_id
+    )
+  );
+  const inventoryMaterials = materials.filter((m) =>
+    stockMaterialIds.has(m.id)
+  );
 
   /* 7. Source estimate reference — live schema has no estimate_items /
    *    source_estimate_item_id; the estimate that produced this project is
@@ -273,15 +294,160 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     };
   }
 
+  /* 8. Stock -> BOQ captures (pending material deliveries). Fails soft if the
+   *    migration table is not applied yet. */
+  let captures: BoqMaterialCapture[] = [];
+
+  const { data: captureData, error: captureError } = await supabase
+    .from("boq_material_captures")
+    .select(
+      `id, inventory_transaction_id, project_id, material_id, quantity,
+       status, source, reference_number, supplier_name, created_at,
+       material:materials(name, unit_of_measure),
+       inventory_transaction:inventory_transactions(transaction_number)`
+    )
+    .eq("project_id", projectId)
+    .order("created_at", { ascending: false });
+
+  if (captureError) {
+    console.error("Error loading BOQ material captures:", captureError);
+  } else {
+    const captureRows = ((captureData as unknown as Array<{
+      id: string;
+      inventory_transaction_id: string;
+      material_id: string;
+      quantity: number | string;
+      status: string;
+      source: string;
+      reference_number: string | null;
+      supplier_name: string | null;
+      created_at: string;
+      material:
+        | { name: string; unit_of_measure: string }
+        | { name: string; unit_of_measure: string }[]
+        | null;
+      inventory_transaction:
+        | { transaction_number: string }
+        | { transaction_number: string }[]
+        | null;
+    }>) ?? []);
+
+    const captureIds = captureRows.map((r) => r.id);
+
+    const applicationsByCapture = new Map<string, BoqCaptureApplication[]>();
+
+    if (captureIds.length > 0) {
+      const { data: appData } = await supabase
+        .from("boq_capture_applications")
+        .select(
+          `id, capture_id, quantity, measurement_log_id,
+           inventory_transaction_id, applied_at,
+           boq_item:boq_items(id, item_number, description, unit)`
+        )
+        .in("capture_id", captureIds);
+
+      for (const appRow of ((appData as unknown as Array<{
+        id: string;
+        capture_id: string;
+        quantity: number | string;
+        measurement_log_id: string;
+        inventory_transaction_id: string | null;
+        applied_at: string;
+        boq_item:
+          | Record<string, unknown>
+          | Record<string, unknown>[]
+          | null;
+      }>) ?? [])) {
+        const item = normalizeJoin(appRow.boq_item) as {
+          id: string;
+          item_number: number;
+          description: string;
+          unit: string;
+        } | null;
+
+        const entry: BoqCaptureApplication = {
+          id: appRow.id,
+          quantity: Number(appRow.quantity),
+          appliedAt: appRow.applied_at,
+          measurementLogId: appRow.measurement_log_id,
+          inventoryTransactionId: appRow.inventory_transaction_id ?? null,
+          boq_item: item,
+        };
+
+        const arr = applicationsByCapture.get(appRow.capture_id) ?? [];
+        arr.push(entry);
+        applicationsByCapture.set(appRow.capture_id, arr);
+      }
+    }
+
+    const materialItemsByMaterial = new Map<string, BoqItem[]>();
+    for (const item of typedItems) {
+      if (item.item_type !== "material" || !item.material_id) continue;
+      const arr = materialItemsByMaterial.get(item.material_id) ?? [];
+      arr.push(item);
+      materialItemsByMaterial.set(item.material_id, arr);
+    }
+
+    captures = captureRows.map((row) => {
+      const material = normalizeJoin(row.material);
+      const txn = normalizeJoin(row.inventory_transaction);
+      const applications = applicationsByCapture.get(row.id) ?? [];
+      const appliedQuantity = applications.reduce(
+        (sum, a) => sum + a.quantity,
+        0
+      );
+      const quantity = Number(row.quantity);
+
+      const candidates: BoqCaptureCandidate[] = (
+        materialItemsByMaterial.get(row.material_id) ?? []
+      )
+        .filter((item) => {
+          const measured = progressMap[item.id]?.measured_quantity ?? 0;
+          return item.agreed_quantity - measured > 0;
+        })
+        .map((item) => ({
+          id: item.id,
+          itemNumber: item.item_number,
+          description: item.description,
+          unit: item.unit,
+          remainingAllowed: Math.max(
+            0,
+            item.agreed_quantity - (progressMap[item.id]?.measured_quantity ?? 0)
+          ),
+        }));
+
+      return {
+        id: row.id,
+        inventoryTransactionId: row.inventory_transaction_id,
+        materialId: row.material_id,
+        materialName: material?.name ?? "Unknown",
+        unit: material?.unit_of_measure ?? "",
+        quantity,
+        status: (row.status as BoqMaterialCapture["status"]) ?? "pending",
+        source: (row.source as BoqMaterialCapture["source"]) ?? "manual",
+        referenceNumber: row.reference_number,
+        supplierName: row.supplier_name,
+        transactionNumber: txn?.transaction_number ?? null,
+        createdAt: row.created_at,
+        appliedQuantity,
+        pendingQuantity: Math.max(0, quantity - appliedQuantity),
+        candidates,
+        applications,
+      };
+    });
+  }
+
   return {
     items: typedItems,
     sections,
     logs,
     materials,
+    inventoryMaterials,
     progressMap,
     estimate,
     currentUserId: user.id,
     isOwner,
+    captures,
   };
 }
 
@@ -616,6 +782,420 @@ export async function deleteMeasurementLog(
   } catch (err: unknown) {
     const message =
       err instanceof Error ? err.message : "Failed to delete measurement log.";
+    return { success: false, error: message };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Stock -> BOQ — owner applies a received delivery to a material     */
+/*  line item. Creates a measurement log (progress auto-updates) and   */
+/*  records the application. Caps at the line's remaining allowed      */
+/*  quantity so the DB hard-cap trigger is never violated; the rest    */
+/*  stays pending for a later or split apply.                          */
+/* ------------------------------------------------------------------ */
+
+export async function applyMaterialCapture(
+  projectId: string,
+  captureId: string,
+  boqItemId: string,
+  quantity: number
+): Promise<{
+  success: boolean;
+  applied?: number;
+  forLater?: number;
+  error?: string;
+}> {
+  try {
+    const { supabase, user, organizationId, isOwner } =
+      await getAuthContext(projectId);
+
+    if (!isOwner) {
+      return {
+        success: false,
+        error: "Only the owner can apply stock to the BOQ.",
+      };
+    }
+
+    const requested = Number(quantity);
+
+    if (!Number.isFinite(requested) || requested <= 0) {
+      return { success: false, error: "Quantity must be greater than 0." };
+    }
+
+    const { data: capture } = await supabase
+      .from("boq_material_captures")
+      .select("id, project_id, material_id, quantity, reference_number")
+      .eq("id", captureId)
+      .eq("project_id", projectId)
+      .single();
+
+    if (!capture) {
+      return {
+        success: false,
+        error: "Stock receipt not found for this project.",
+      };
+    }
+
+    const { data: appRows } = await supabase
+      .from("boq_capture_applications")
+      .select("quantity")
+      .eq("capture_id", captureId);
+
+    const appliedAlready = (appRows ?? []).reduce(
+      (sum, r) => sum + Number(r.quantity),
+      0
+    );
+    const remainingCaptureQty =
+      Number(capture.quantity) - appliedAlready;
+
+    if (requested > remainingCaptureQty + 0.0001) {
+      return {
+        success: false,
+        error: `Only ${remainingCaptureQty} remain unapplied on this receipt.`,
+      };
+    }
+
+    const { data: item } = await supabase
+      .from("boq_items")
+      .select("id, item_type, material_id, agreed_quantity")
+      .eq("id", boqItemId)
+      .eq("project_id", projectId)
+      .single();
+
+    if (!item) {
+      return {
+        success: false,
+        error: "BOQ line item not found in this project.",
+      };
+    }
+
+    if (item.item_type !== "material") {
+      return {
+        success: false,
+        error: "Stock can only be applied to material line items.",
+      };
+    }
+
+    if (item.material_id !== capture.material_id) {
+      return {
+        success: false,
+        error: "The BOQ line item must use the received material.",
+      };
+    }
+
+    const { data: progress } = await supabase
+      .from("boq_item_current_progress")
+      .select("measured_quantity")
+      .eq("boq_item_id", boqItemId)
+      .maybeSingle();
+
+    const measured = progress ? Number(progress.measured_quantity) : 0;
+    const remainingOnLine = Number(item.agreed_quantity) - measured;
+
+    if (remainingOnLine <= 0) {
+      return {
+        success: false,
+        error: "This BOQ line is already fully measured.",
+      };
+    }
+
+    const toApply = Math.min(requested, remainingOnLine);
+    const forLater = Math.max(0, requested - toApply);
+
+    const note = capture.reference_number
+      ? `From stock receipt ${capture.reference_number}`
+      : "From stock receipt";
+
+    const { data: logData, error: logError } = await supabase
+      .from("boq_measurement_logs")
+      .insert({
+        boq_item_id: boqItemId,
+        quantity_measured: toApply,
+        note,
+        logged_by: user.id,
+      })
+      .select("id")
+      .single();
+
+    if (logError) {
+      return { success: false, error: logError.message };
+    }
+
+    /* Stock-out: applying a stock delivery to the BOQ consumes it from site
+       inventory, so post an 'issued' movement to keep Inventory's on-hand
+       balance in sync with BOQ usage. The transaction id is recorded on the
+       application row so an undo can link its reversal back to this issue. */
+    const issueNote = capture.reference_number
+      ? `Applied to BOQ — from stock receipt ${capture.reference_number}`
+      : "Applied to BOQ — from stock receipt";
+
+    const { data: issueData, error: issueError } = await supabase.rpc(
+      "process_inventory_movement",
+      {
+        p_organization_id: organizationId,
+        p_project_id: projectId,
+        p_material_id: capture.material_id,
+        p_transaction_type: "issued",
+        p_quantity: toApply,
+        p_unit_cost: null,
+        p_supplier_name: null,
+        p_issued_to_name: null,
+        p_notes: issueNote,
+      }
+    );
+
+    if (issueError) {
+      await supabase
+        .from("boq_measurement_logs")
+        .delete()
+        .eq("id", logData.id);
+      return { success: false, error: issueError.message };
+    }
+
+    const issuedTxnId =
+      (issueData as { transaction_id?: string | null } | null)
+        ?.transaction_id ?? null;
+
+    const { error: appInsertError } = await supabase
+      .from("boq_capture_applications")
+      .insert({
+        capture_id: captureId,
+        boq_item_id: boqItemId,
+        quantity: toApply,
+        measurement_log_id: logData.id,
+        inventory_transaction_id: issuedTxnId,
+        applied_by: user.id,
+      });
+
+    if (appInsertError) {
+      /* compensate: remove the log (the application row doesn't exist yet)
+         and reverse the stock-out linked to the issued transaction */
+      await supabase
+        .from("boq_measurement_logs")
+        .delete()
+        .eq("id", logData.id);
+
+      if (issuedTxnId) {
+        await supabase.rpc("process_inventory_movement", {
+          p_organization_id: organizationId,
+          p_project_id: projectId,
+          p_material_id: capture.material_id,
+          p_transaction_type: "returned",
+          p_quantity: toApply,
+          p_notes: "Compensated failed BOQ apply",
+          p_original_transaction_id: issuedTxnId,
+        });
+      }
+
+      return { success: false, error: appInsertError.message };
+    }
+
+    const newApplied = appliedAlready + toApply;
+    const fullyApplied =
+      newApplied >= Number(capture.quantity) - 0.0001;
+
+    await supabase
+      .from("boq_material_captures")
+      .update({ status: fullyApplied ? "applied" : "pending" })
+      .eq("id", captureId);
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true, applied: toApply, forLater };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to apply stock to BOQ.";
+    return { success: false, error: message };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Skip / un-skip a stock receipt (e.g. no matching BOQ line yet)     */
+/* ------------------------------------------------------------------ */
+
+export async function skipMaterialCapture(
+  projectId: string,
+  captureId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, isOwner } = await getAuthContext(projectId);
+
+    if (!isOwner) {
+      return {
+        success: false,
+        error: "Only the owner can skip stock deliveries.",
+      };
+    }
+
+    const { error } = await supabase
+      .from("boq_material_captures")
+      .update({ status: "skipped" })
+      .eq("id", captureId)
+      .eq("project_id", projectId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to skip stock receipt.";
+    return { success: false, error: message };
+  }
+}
+
+export async function unskipMaterialCapture(
+  projectId: string,
+  captureId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, isOwner } = await getAuthContext(projectId);
+
+    if (!isOwner) {
+      return {
+        success: false,
+        error: "Only the owner can restore stock deliveries.",
+      };
+    }
+
+    const { error } = await supabase
+      .from("boq_material_captures")
+      .update({ status: "pending" })
+      .eq("id", captureId)
+      .eq("project_id", projectId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to restore stock receipt.";
+    return { success: false, error: message };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Undo an application — remove the auto-created measurement log and  */
+/*  the application row; the capture reopens for re-application.       */
+/* ------------------------------------------------------------------ */
+
+export async function undoCaptureApplication(
+  projectId: string,
+  applicationId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, organizationId, isOwner } =
+      await getAuthContext(projectId);
+
+    if (!isOwner) {
+      return {
+        success: false,
+        error: "Only the owner can undo stock applications.",
+      };
+    }
+
+    const { data: app } = await supabase
+      .from("boq_capture_applications")
+      .select(
+        "id, capture_id, measurement_log_id, quantity, inventory_transaction_id"
+      )
+      .eq("id", applicationId)
+      .single();
+
+    if (!app) {
+      return { success: false, error: "Application not found." };
+    }
+
+    const { data: capture } = await supabase
+      .from("boq_material_captures")
+      .select("id, project_id, quantity, material_id")
+      .eq("id", app.capture_id)
+      .eq("project_id", projectId)
+      .maybeSingle();
+
+    if (!capture) {
+      return {
+        success: false,
+        error: "Stock receipt not found for this project.",
+      };
+    }
+
+    /* Reverse the stock-out posted on apply: the inventory ledger is
+       immutable (no DELETE), so bring the consumed quantity back onto site
+       inventory with a 'returned' movement — the supported reversal. It is
+       linked to the original issued transaction via original_transaction_id,
+       so the audit trail reads as a reversal, not a physical material return. */
+    const { error: returnError } = await supabase.rpc(
+      "process_inventory_movement",
+      {
+        p_organization_id: organizationId,
+        p_project_id: projectId,
+        p_material_id: capture.material_id,
+        p_transaction_type: "returned",
+        p_quantity: Number(app.quantity),
+        p_unit_cost: null,
+        p_supplier_name: null,
+        p_issued_to_name: null,
+        p_notes: "Undo of BOQ application",
+        p_original_transaction_id: app.inventory_transaction_id ?? null,
+      }
+    );
+
+    if (returnError) {
+      return { success: false, error: returnError.message };
+    }
+
+    const { error: logDeleteError } = await supabase
+      .from("boq_measurement_logs")
+      .delete()
+      .eq("id", app.measurement_log_id);
+
+    if (logDeleteError) {
+      return { success: false, error: logDeleteError.message };
+    }
+
+    const { error: appDeleteError } = await supabase
+      .from("boq_capture_applications")
+      .delete()
+      .eq("id", applicationId);
+
+    if (appDeleteError) {
+      return { success: false, error: appDeleteError.message };
+    }
+
+    const { data: remaining } = await supabase
+      .from("boq_capture_applications")
+      .select("quantity")
+      .eq("capture_id", capture.id);
+
+    const appliedNow = (remaining ?? []).reduce(
+      (sum, r) => sum + Number(r.quantity),
+      0
+    );
+
+    await supabase
+      .from("boq_material_captures")
+      .update({
+        status:
+          appliedNow > 0
+            ? Number(capture.quantity) - appliedNow <= 0.0001
+              ? "applied"
+              : "pending"
+            : "pending",
+      })
+      .eq("id", capture.id);
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to undo stock application.";
     return { success: false, error: message };
   }
 }

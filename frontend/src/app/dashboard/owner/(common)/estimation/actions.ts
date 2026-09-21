@@ -37,6 +37,18 @@ export type EstimateCategoryRow = {
   lump_sum: number
 }
 
+export type EstimateSqftEntry = {
+  id: string
+  estimate_id: string
+  item_number: number
+  description: string
+  area_sqft: number
+  rate_per_sqft: number
+  amount: number
+  created_at: string
+  updated_at: string
+}
+
 export type EstimateListItem = {
   id: string
   estimate_number: string | null
@@ -60,6 +72,7 @@ export type EstimateListItem = {
 
 export type EstimateDetail = EstimateListItem & {
   categories: EstimateCategoryRow[]
+  sqft_entries: EstimateSqftEntry[]
 }
 
 export type CreateEstimateInput = {
@@ -72,6 +85,18 @@ export type CreateEstimateInput = {
 export type UpdateCategoryInput = {
   category?: string
   lump_sum?: number
+}
+
+export type CreateSqftEntryInput = {
+  description: string
+  area_sqft: number
+  rate_per_sqft: number
+}
+
+export type UpdateSqftEntryInput = {
+  description?: string
+  area_sqft?: number
+  rate_per_sqft?: number
 }
 
 export type ConvertEstimateInput = {
@@ -425,6 +450,21 @@ export async function getEstimateById(
 
   const categoryRows = categoryResult.rows
 
+  const {
+    data: sqftResult,
+    error: sqftError,
+  } = await supabase
+    .from("estimate_sqft_entries")
+    .select("*")
+    .eq("estimate_id", estimateId)
+    .order("item_number", { ascending: true })
+
+  if (sqftError) {
+    return { data: null, error: sqftError.message }
+  }
+
+  const sqftRows = sqftResult ?? []
+
   const total = Number(estimate.total_amount ?? 0)
 
   const categoryTotal = categoryRows.length
@@ -458,6 +498,17 @@ export async function getEstimateById(
         item_number: row.item_number,
         category: row.category,
         lump_sum: row.lump_sum,
+      })),
+      sqft_entries: sqftRows.map((row) => ({
+        id: row.id,
+        estimate_id: row.estimate_id,
+        item_number: row.item_number,
+        description: row.description,
+        area_sqft: Number(row.area_sqft),
+        rate_per_sqft: Number(row.rate_per_sqft),
+        amount: Number(row.amount),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
       })),
     },
     error: null,
@@ -851,6 +902,244 @@ export async function removeCategory(
 
   if (deleteError) {
     console.error("removeCategory error:", deleteError)
+    return { success: false, error: deleteError.message }
+  }
+
+  revalidatePath(`/dashboard/owner/estimation/${estimateId}`)
+
+  return { success: true }
+}
+
+/*
+|--------------------------------------------------------------------------
+| ADD SQ FT LINE
+|--------------------------------------------------------------------------
+*/
+
+export async function addSqftEntry(
+  estimateId: string,
+  input: CreateSqftEntryInput
+): Promise<{ success: boolean; entryId?: string; error?: string }> {
+  const { supabase, user, organizationId, isOwner, error } =
+    await getOrgContext()
+
+  if (!user || !organizationId || error) {
+    return { success: false, error: error ?? "Not authenticated." }
+  }
+
+  if (!isOwner) {
+    return { success: false, error: "Only the org owner can edit estimates." }
+  }
+
+  const description = input.description?.trim()
+
+  if (!description) {
+    return { success: false, error: "Description is required." }
+  }
+
+  const areaSqft = Number(input.area_sqft)
+
+  if (!Number.isFinite(areaSqft) || areaSqft <= 0) {
+    return { success: false, error: "Area must be a valid positive number." }
+  }
+
+  const ratePerSqft = Number(input.rate_per_sqft)
+
+  if (!Number.isFinite(ratePerSqft) || ratePerSqft < 0) {
+    return { success: false, error: "Rate must be a valid positive number." }
+  }
+
+  const {
+    data: maxRow,
+    error: maxError,
+  } = await supabase
+    .from("estimate_sqft_entries")
+    .select("item_number")
+    .eq("estimate_id", estimateId)
+    .order("item_number", { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  let hasItemNumber = true
+  let nextItemNumber = 1
+
+  if (maxError) {
+    if (!String(maxError.message).includes("item_number")) {
+      return { success: false, error: maxError.message }
+    }
+    hasItemNumber = false
+  } else if (maxRow?.item_number !== undefined) {
+    nextItemNumber = Number(maxRow.item_number) + 1
+  }
+
+  if (!hasItemNumber) {
+    const { count, error: countError } = await supabase
+      .from("estimate_sqft_entries")
+      .select("id", { count: "exact", head: true })
+      .eq("estimate_id", estimateId)
+
+    if (countError) {
+      return { success: false, error: countError.message }
+    }
+
+    nextItemNumber = Number(count ?? 0) + 1
+  }
+
+  const { data, error: insertError } = await supabase
+    .from("estimate_sqft_entries")
+    .insert({
+      estimate_id: estimateId,
+      item_number: nextItemNumber,
+      description,
+      area_sqft: areaSqft,
+      rate_per_sqft: ratePerSqft,
+    })
+    .select("id")
+    .single()
+
+  if (insertError) {
+    console.error("addSqftEntry error:", insertError)
+
+    if (String(insertError.message).includes("estimate is locked")) {
+      return { success: false, error: "This estimate is locked." }
+    }
+
+    return { success: false, error: insertError.message }
+  }
+
+  revalidatePath(`/dashboard/owner/estimation/${estimateId}`)
+
+  return { success: true, entryId: data.id }
+}
+
+/*
+|--------------------------------------------------------------------------
+| UPDATE SQ FT LINE
+|--------------------------------------------------------------------------
+*/
+
+export async function updateSqftEntry(
+  estimateId: string,
+  entryId: string,
+  input: UpdateSqftEntryInput
+): Promise<{ success: boolean; error?: string }> {
+  const { supabase, user, organizationId, isOwner, error } =
+    await getOrgContext()
+
+  if (!user || !organizationId || error) {
+    return { success: false, error: error ?? "Not authenticated." }
+  }
+
+  if (!isOwner) {
+    return { success: false, error: "Only the org owner can edit estimates." }
+  }
+
+  if (!estimateId || !entryId) {
+    return { success: false, error: "Sq-ft line is required." }
+  }
+
+  const patch: Record<string, string | number> = {}
+
+  if (input.description !== undefined) {
+    const description = input.description.trim()
+    if (!description) {
+      return { success: false, error: "Description cannot be empty." }
+    }
+    patch.description = description
+  }
+
+  if (input.area_sqft !== undefined) {
+    const areaSqft = Number(input.area_sqft)
+    if (!Number.isFinite(areaSqft) || areaSqft <= 0) {
+      return { success: false, error: "Area must be a valid positive number." }
+    }
+    patch.area_sqft = areaSqft
+  }
+
+  if (input.rate_per_sqft !== undefined) {
+    const ratePerSqft = Number(input.rate_per_sqft)
+    if (!Number.isFinite(ratePerSqft) || ratePerSqft < 0) {
+      return { success: false, error: "Rate must be a valid positive number." }
+    }
+    patch.rate_per_sqft = ratePerSqft
+  }
+
+  if (Object.keys(patch).length === 0) {
+    return { success: false, error: "Nothing to update." }
+  }
+
+  const { error: updateError } = await supabase
+    .from("estimate_sqft_entries")
+    .update(patch)
+    .eq("id", entryId)
+    .eq("estimate_id", estimateId)
+
+  if (updateError) {
+    console.error("updateSqftEntry error:", updateError)
+
+    if (String(updateError.message).includes("estimate is locked")) {
+      return { success: false, error: "This estimate is locked." }
+    }
+
+    return { success: false, error: updateError.message }
+  }
+
+  revalidatePath(`/dashboard/owner/estimation/${estimateId}`)
+
+  return { success: true }
+}
+
+/*
+|--------------------------------------------------------------------------
+| REMOVE SQ FT LINE
+|--------------------------------------------------------------------------
+*/
+
+export async function removeSqftEntry(
+  estimateId: string,
+  entryId: string
+): Promise<{ success: boolean; error?: string }> {
+  const { supabase, user, organizationId, isOwner, error } =
+    await getOrgContext()
+
+  if (!user || !organizationId || error) {
+    return { success: false, error: error ?? "Not authenticated." }
+  }
+
+  if (!isOwner) {
+    return { success: false, error: "Only the org owner can edit estimates." }
+  }
+
+  const {
+    data: estimate,
+    error: estimateError,
+  } = await supabase
+    .from("estimates")
+    .select("status")
+    .eq("id", estimateId)
+    .eq("organization_id", organizationId)
+    .maybeSingle()
+
+  if (estimateError) {
+    return { success: false, error: estimateError.message }
+  }
+
+  if (!estimate) {
+    return { success: false, error: "Estimate not found." }
+  }
+
+  if (estimate.status === "confirmed" || estimate.status === "converted") {
+    return { success: false, error: "This estimate is locked." }
+  }
+
+  const { error: deleteError } = await supabase
+    .from("estimate_sqft_entries")
+    .delete()
+    .eq("id", entryId)
+    .eq("estimate_id", estimateId)
+
+  if (deleteError) {
+    console.error("removeSqftEntry error:", deleteError)
     return { success: false, error: deleteError.message }
   }
 

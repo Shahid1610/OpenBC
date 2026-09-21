@@ -2,7 +2,7 @@
 
 import { jsPDF } from "jspdf"
 import autoTable from "jspdf-autotable"
-import { IconDownload } from "@tabler/icons-react"
+import { IconDownload, IconEye, IconPrinter } from "@tabler/icons-react"
 import { Button } from "@/components/ui/button"
 
 import type { EstimateDetail } from "../actions"
@@ -55,11 +55,11 @@ function safeFileName(value: string) {
     .replace(/^-|-$/g, "")
 }
 
-export default function DownloadEstimatePdf({
+export default function EstimatePdfActions({
   estimate,
   companyName = "OpenBC",
 }: Props) {
-  function downloadPdf() {
+  function buildDoc() {
     const doc = new jsPDF({
       orientation: "portrait",
       unit: "mm",
@@ -127,7 +127,7 @@ export default function DownloadEstimatePdf({
     autoTable(doc, {
       startY: 72,
 
-      head: [["#", "Category", "Lump Sum"]],
+      head: [["#", "Category", "Amount"]],
 
       body: rows,
 
@@ -162,13 +162,95 @@ export default function DownloadEstimatePdf({
       },
     })
 
-    const finalY = (
+    let finalY = (
       doc as jsPDF & {
         lastAutoTable?: {
           finalY: number
         }
       }
     ).lastAutoTable?.finalY ?? 100
+
+    let sqftTableStart = finalY + 14
+
+    if (sqftTableStart > 250) {
+      doc.addPage()
+      sqftTableStart = 25
+    }
+
+    if (estimate.sqft_entries.length > 0) {
+      const sqftRows = estimate.sqft_entries.map((row) => [
+        String(row.item_number),
+        row.description,
+        formatCurrency(row.area_sqft),
+        formatCurrency(row.rate_per_sqft),
+        `INR ${formatCurrency(row.amount)}`,
+      ])
+
+      autoTable(doc, {
+        startY: sqftTableStart,
+
+        head: [["#", "Description", "Area (sq ft)", "Rate (₹/sq ft)", "Amount"]],
+
+        body: sqftRows,
+
+        theme: "grid",
+
+        styles: {
+          font: "helvetica",
+          fontSize: 9,
+          cellPadding: 2.5,
+          valign: "middle",
+        },
+
+        headStyles: {
+          fontStyle: "bold",
+        },
+
+        columnStyles: {
+          0: {
+            halign: "center",
+            cellWidth: 12,
+          },
+
+          2: {
+            halign: "right",
+            cellWidth: 30,
+          },
+
+          3: {
+            halign: "right",
+            cellWidth: 38,
+          },
+
+          4: {
+            halign: "right",
+            cellWidth: 46,
+          },
+        },
+
+        margin: {
+          left: 15,
+          right: 15,
+        },
+      })
+
+      finalY = (
+        doc as jsPDF & {
+          lastAutoTable?: {
+            finalY: number
+          }
+        }
+      ).lastAutoTable?.finalY ?? sqftTableStart
+    }
+
+    const grandTotal =
+      estimate.categories.reduce(
+        (sum, row) => sum + Number(row.lump_sum),
+        0
+      ) + estimate.sqft_entries.reduce(
+        (sum, row) => sum + Number(row.amount),
+        0
+      )
 
     let totalY = finalY + 10
 
@@ -189,7 +271,7 @@ export default function DownloadEstimatePdf({
     doc.setFontSize(13)
 
     doc.text(
-      `INR ${formatCurrency(estimate.total_amount)}`,
+      `INR ${formatCurrency(grandTotal)}`,
       valueX,
       totalY,
       {
@@ -231,6 +313,29 @@ export default function DownloadEstimatePdf({
       )
     }
 
+    return doc
+  }
+
+  function openPdfUrl(doc: jsPDF) {
+    const url = doc.output("bloburl") as unknown as string
+    window.open(url, "_blank", "noopener,noreferrer")
+  }
+
+  function viewPdf() {
+    openPdfUrl(buildDoc())
+  }
+
+  function printPdf() {
+    const doc = buildDoc()
+
+    /* Trigger the print dialog straight after the PDF opens. */
+    doc.autoPrint()
+    openPdfUrl(doc)
+  }
+
+  function downloadPdf() {
+    const doc = buildDoc()
+
     const estimateNumber = safeFileName(estimate.estimate_number || "EST")
 
     const estimateTitle = safeFileName(estimate.title || "Estimate")
@@ -239,14 +344,36 @@ export default function DownloadEstimatePdf({
   }
 
   return (
-    <Button
-      type="button"
-      variant="outline"
-      onClick={downloadPdf}
-      className="gap-2"
-    >
-      <IconDownload className="h-4 w-4" />
-      Export
-    </Button>
+    <div className="flex items-center gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        onClick={viewPdf}
+        className="gap-2"
+      >
+        <IconEye className="h-4 w-4" />
+        View
+      </Button>
+
+      <Button
+        type="button"
+        variant="outline"
+        onClick={printPdf}
+        className="gap-2"
+      >
+        <IconPrinter className="h-4 w-4" />
+        Print
+      </Button>
+
+      <Button
+        type="button"
+        variant="outline"
+        onClick={downloadPdf}
+        className="gap-2"
+      >
+        <IconDownload className="h-4 w-4" />
+        Export
+      </Button>
+    </div>
   )
 }

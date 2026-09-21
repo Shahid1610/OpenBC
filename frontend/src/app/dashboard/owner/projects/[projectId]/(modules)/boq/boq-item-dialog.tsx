@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { IconX, IconTag, IconPackage, IconAlertTriangle } from "@tabler/icons-react";
-import type { BoqItem, BoqItemType, BoqItemKind } from "./types";
+import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
 
 const WORK_KINDS: { value: BoqItemKind; label: string }[] = [
@@ -110,6 +110,7 @@ interface BoqItemDialogProps {
   mode: "add" | "edit";
   item?: BoqItem | null;
   units: string[];
+  linkableMaterials: BoqMaterial[];
   /* sectionBudget = the section's agreed amount (client price);
      currentItemsTotal = sum of agreed amounts of the items already in it. */
   sectionBudget: number;
@@ -126,6 +127,7 @@ export function BoqItemDialog({
   mode,
   item,
   units,
+  linkableMaterials,
   sectionBudget,
   currentItemsTotal,
   onSuccess,
@@ -136,6 +138,7 @@ export function BoqItemDialog({
   const [kind, setKind] = useState<BoqItemKind>(
     item?.kind ?? DEFAULT_WORK_KIND
   );
+  const [materialId, setMaterialId] = useState(item?.material_id ?? "");
   const [description, setDescription] = useState(item?.description ?? "");
   const [unit, setUnit] = useState(item?.unit ?? "");
   const [agreedQty, setAgreedQty] = useState<string>(
@@ -152,6 +155,7 @@ export function BoqItemDialog({
     if (open) {
       setItemType(item?.item_type ?? "work");
       setKind(item?.kind ?? DEFAULT_WORK_KIND);
+      setMaterialId(item?.material_id ?? "");
       setDescription(item?.description ?? "");
       setUnit(item?.unit ?? "");
       setAgreedQty(item?.agreed_quantity?.toString() ?? "");
@@ -198,6 +202,18 @@ export function BoqItemDialog({
       )
     : prioritizedUnits(kindFilteredUnits, WORK_UNIT_PRIORITY);
 
+  /* Linked material and its unit — when a material is linked, the unit is
+     locked to the material's unit_of_measure (no other unit is allowed). */
+  const linkedMaterial = linkableMaterials.find((m) => m.id === materialId);
+  const lockedUnit = linkedMaterial?.unit_of_measure?.trim() ?? "";
+  const unitLocked = itemType === "material" && lockedUnit !== "";
+  const lockedUnitInList = unitOptions.some(
+    (u) => normalizeUnit(u) === normalizeUnit(lockedUnit)
+  );
+  const displayUnitOptions = unitLocked && !lockedUnitInList
+    ? [lockedUnit, ...unitOptions]
+    : unitOptions;
+
   /* Agreed-quantity placeholder adapts to the selected unit for every work
      type kind — Labour ("Days of labour"), Equipment hire ("Days hired"),
      Work with a time unit ("Days of work"); measurement units keep "0". */
@@ -226,12 +242,32 @@ export function BoqItemDialog({
     return `₹${Math.round(v).toLocaleString("en-IN")}`;
   }
 
+  function pickMaterial(id: string) {
+    setMaterialId(id);
+    const mat = linkableMaterials.find((m) => m.id === id);
+    if (mat?.unit_of_measure?.trim()) {
+      /* the unit is locked to the linked material's unit_of_measure */
+      setUnit(mat.unit_of_measure.trim());
+    }
+    /* prefill the rate from the material's standard unit cost only if the
+       user hasn't typed one — the BOQ rate stays editable (site rates differ) */
+    if (
+      mat?.standard_unit_cost != null &&
+      mat.standard_unit_cost > 0 &&
+      !rate.trim()
+    ) {
+      setRate(String(mat.standard_unit_cost));
+    }
+  }
+
   async function handleSubmit() {
+    const finalUnit = unitLocked ? lockedUnit : unit.trim();
+
     if (!description.trim()) {
       setError("Description is required.");
       return;
     }
-    if (!unit.trim()) {
+    if (!finalUnit) {
       setError("Unit is required.");
       return;
     }
@@ -258,11 +294,12 @@ export function BoqItemDialog({
     const payload = {
       section_id: sectionId,
       description: description.trim(),
-      unit: unit.trim(),
+      unit: finalUnit,
       agreed_quantity: parsedQty,
       rate: parsedRate,
       item_type: itemType,
       kind,
+      material_id: materialId || null,
     };
 
     const result =
@@ -364,26 +401,73 @@ export function BoqItemDialog({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-              placeholder="e.g. Excavation for foundation"
+              placeholder={itemType === "material" ? "e.g. Cement — OPC 53 grade, 50kg bags" : "e.g. Excavation for foundation"}
             />
           </div>
+
+          {/* Material link — only for Material items. Links this BOQ line to an
+              inventory material so stock deliveries (Inventory -> BOQ) can be
+              applied to it. Limited to materials that exist in this project's
+              site inventory. Optional: a line without a link is free-text only. */}
+          {itemType === "material" && (
+            <div className="mb-4">
+              <label className="mb-1.5 block text-sm font-medium">
+                Link inventory material
+              </label>
+              {linkableMaterials.length === 0 ? (
+                <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-sm text-muted-foreground dark:border-zinc-700">
+                  No materials in this project&apos;s inventory yet — log stock
+                  from the Inventory module first.
+                </p>
+              ) : (
+                <>
+                  <select
+                    value={materialId}
+                    onChange={(e) => pickMaterial(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  >
+                    <option value="">— No link (free text) —</option>
+                    {linkableMaterials.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                        {m.item_code ? ` • ${m.item_code}` : ""}
+                        {m.unit_of_measure ? ` (${m.unit_of_measure})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Link the material so a stock delivery can be applied to this
+                    line from the BOQ dashboard.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Unit + Agreed Quantity */}
           <div className="mb-4 grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1.5 block text-sm font-medium">Unit</label>
               <select
-                value={unit}
+                value={unitLocked ? lockedUnit : unit}
                 onChange={(e) => setUnit(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                disabled={unitLocked}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <option value="">Select unit</option>
-                {unitOptions.map((u) => (
+                {displayUnitOptions.map((u) => (
                   <option key={u} value={u}>
                     {u}
                   </option>
                 ))}
               </select>
+              {unitLocked && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Fixed to the linked material&apos;s unit (
+                  {lockedUnit}
+                  ).
+                </p>
+              )}
             </div>
             <div>
               <label className="mb-1.5 block text-sm font-medium">

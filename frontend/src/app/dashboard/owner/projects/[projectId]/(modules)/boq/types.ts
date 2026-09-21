@@ -20,6 +20,7 @@ export interface BoqMaterial {
   item_code: string;
   name: string;
   unit_of_measure: string;
+  standard_unit_cost: number | null;
 }
 
 export interface BoqItemProgress {
@@ -85,10 +86,53 @@ export interface BoqDashboardData {
   sections: BoqSection[];
   logs: BoqMeasurementLog[];
   materials: BoqMaterial[];
+  inventoryMaterials: BoqMaterial[];
   progressMap: Record<string, BoqItemProgress>;
   estimate: EstimateReference | null;
   currentUserId: string;
   isOwner: boolean;
+  captures: BoqMaterialCapture[];
+}
+
+export interface BoqCaptureCandidate {
+  id: string;
+  itemNumber: number;
+  description: string;
+  unit: string;
+  remainingAllowed: number;
+}
+
+export interface BoqCaptureApplication {
+  id: string;
+  quantity: number;
+  appliedAt: string;
+  measurementLogId: string;
+  inventoryTransactionId: string | null;
+  boq_item: {
+    id: string;
+    item_number: number;
+    description: string;
+    unit: string;
+  } | null;
+}
+
+export interface BoqMaterialCapture {
+  id: string;
+  inventoryTransactionId: string;
+  materialId: string;
+  materialName: string;
+  unit: string;
+  quantity: number;
+  status: "pending" | "applied" | "skipped";
+  source: "manual" | "grn";
+  referenceNumber: string | null;
+  supplierName: string | null;
+  transactionNumber: string | null;
+  createdAt: string;
+  appliedQuantity: number;
+  pendingQuantity: number;
+  candidates: BoqCaptureCandidate[];
+  applications: BoqCaptureApplication[];
 }
 
 export interface SectionSummary {
