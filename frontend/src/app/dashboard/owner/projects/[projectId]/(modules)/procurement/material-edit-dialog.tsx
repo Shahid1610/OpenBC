@@ -83,7 +83,7 @@ export function MaterialEditDialog({ open, onOpenChange, projectId, material, ve
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Updates apply across all projects' Material Request dropdowns.
+            Updates apply across all projects&apos; Material Request dropdowns.
           </p>
         </CardHeader>
 

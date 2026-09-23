@@ -160,7 +160,7 @@ export function MaterialCreateDialog({ open, onOpenChange, projectId, vendors, o
                 ))}
               </select>
               <p className="text-[10px] text-muted-foreground">
-                Optional. In Simple Purchase, this vendor is auto-selected when the material is requested, and marked "(preferred)" when quotes are recorded.
+                Optional. In Simple Purchase, this vendor is auto-selected when the material is requested, and marked &quot;(preferred)&quot; when quotes are recorded.
               </p>
             </div>
 
