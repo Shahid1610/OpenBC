@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import BackToDashboard from "@/components/shared/back-to-dashboard";
+import { StaffDirectoryClient } from "./staff-directory-client";
+import { getStaffDirectoryData } from "../actions";
 
 export default async function HrmStaffDirectoryPage() {
   const supabase = await createClient();
@@ -25,20 +27,12 @@ export default async function HrmStaffDirectoryPage() {
     redirect("/dashboard");
   }
 
+  const initialData = await getStaffDirectoryData();
+
   return (
-    <div className="p-6">
+    <div className="p-6 max-w-7xl mx-auto space-y-6">
       <BackToDashboard />
-      <div className="mt-4 rounded-xl border bg-card p-8 shadow-sm">
-        <h1 className="text-2xl font-bold">
-          Staff Directory
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Browse and manage staff records across the organization.
-        </p>
-        <div className="mt-6 rounded-lg border border-dashed bg-muted/40 p-6 text-center text-sm text-muted-foreground">
-          Staff Directory module under construction
-        </div>
-      </div>
+      <StaffDirectoryClient initialData={initialData} />
     </div>
   );
 }
