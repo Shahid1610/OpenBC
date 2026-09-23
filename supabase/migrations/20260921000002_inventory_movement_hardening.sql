@@ -38,9 +38,8 @@ BEGIN
     WHERE organization_id = p_organization_id
       AND user_id = v_user_id
       AND status = 'active'
-      AND role = 'owner'
   ) THEN
-    RAISE EXCEPTION 'Access denied: only active organization owners can record inventory movements';
+    RAISE EXCEPTION 'Access denied: not an active member of organization';
   END IF;
 
   IF NOT EXISTS (
