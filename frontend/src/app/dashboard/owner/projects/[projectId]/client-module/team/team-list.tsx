@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import {
   ROLE_LABELS,
   STATUS_LABELS,
@@ -82,9 +83,7 @@ export function TeamList({
         Manage the staff assigned to this project.
       </p>
 
-      {error && (
-        <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-      )}
+      {error && <ErrorBanner>{error}</ErrorBanner>}
 
       {/* Member list */}
       {members.length === 0 ? (

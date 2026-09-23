@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 type AttendanceStatus = "present" | "absent" | "half_day";
 
@@ -91,7 +92,7 @@ function handleWorkerDbError(error: { message: string }): never {
   if (msg.includes("chk_workers_aadhaar_format")) {
     throw new Error("Aadhaar number must be exactly 12 digits.");
   }
-  throw new Error(`Worker operation failed: ${error.message}`);
+  throw new Error(friendlyDbError(error, "Worker operation failed."));
 }
 
 async function getOwnerContext(projectId?: string) {
@@ -115,7 +116,7 @@ async function getOwnerContext(projectId?: string) {
 
   if (membershipError) {
     throw new Error(
-      `Failed to verify organization membership: ${membershipError.message}`,
+      friendlyDbError(membershipError, "Failed to verify organization membership."),
     );
   }
 
@@ -138,7 +139,7 @@ async function getOwnerContext(projectId?: string) {
     .maybeSingle();
 
   if (projectError) {
-    throw new Error(`Failed to verify project: ${projectError.message}`);
+    throw new Error(friendlyDbError(projectError, "Failed to verify project."));
   }
 
   if (!project) {
@@ -173,12 +174,10 @@ async function generateNextWorkerCode(
     .from("workers")
     .select("worker_code")
     .eq("organization_id", organizationId)
-    .like("worker_code", "W%")
-    .order("worker_code", { ascending: false })
-    .limit(100);
+    .like("worker_code", "W%");
 
   if (error) {
-    throw new Error(`Failed to generate worker code: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to generate worker code."));
   }
 
   let highestNumber = 0;
@@ -283,7 +282,7 @@ export async function createWorker(
   if (assignError) {
     // Rollback created worker if assignment fails
     await supabase.from("workers").delete().eq("id", worker.id);
-    throw new Error(`Failed to assign worker to project: ${assignError.message}`);
+    throw new Error(friendlyDbError(assignError, "Failed to assign worker to project."));
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/attendance`);
@@ -397,7 +396,7 @@ export async function assignWorkerToProject(
     .maybeSingle();
 
   if (workerError) {
-    throw new Error(`Failed to verify worker: ${workerError.message}`);
+    throw new Error(friendlyDbError(workerError, "Failed to verify worker."));
   }
 
   if (!worker) {
@@ -422,7 +421,7 @@ export async function assignWorkerToProject(
 
   if (assignmentCheckError) {
     throw new Error(
-      `Failed to check assignment: ${assignmentCheckError.message}`,
+      friendlyDbError(assignmentCheckError, "Failed to check assignment."),
     );
   }
 
@@ -447,7 +446,7 @@ export async function assignWorkerToProject(
       .eq("id", currentActiveAssignment.id);
 
     if (deactError) {
-      throw new Error(`Failed to unassign worker from previous project: ${deactError.message}`);
+      throw new Error(friendlyDbError(deactError, "Failed to unassign worker from previous project."));
     }
 
     // 2. Insert new active assignment to this project
@@ -471,7 +470,7 @@ export async function assignWorkerToProject(
         })
         .eq("id", currentActiveAssignment.id);
 
-      throw new Error(`Failed to assign worker: ${insertError.message}`);
+      throw new Error(friendlyDbError(insertError, "Failed to assign worker."));
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/attendance`);
@@ -496,7 +495,7 @@ export async function assignWorkerToProject(
     });
 
   if (insertError) {
-    throw new Error(`Failed to assign worker: ${insertError.message}`);
+    throw new Error(friendlyDbError(insertError, "Failed to assign worker."));
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/attendance`);
@@ -532,7 +531,7 @@ export async function unassignWorkerFromProject(
     .eq("is_active", true);
 
   if (error) {
-    throw new Error(`Failed to unassign worker: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to unassign worker."));
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/attendance`);
@@ -583,7 +582,7 @@ export async function getDailyAttendance(
 
   if (assignmentError) {
     throw new Error(
-      `Failed to load worker assignments: ${assignmentError.message}`,
+      friendlyDbError(assignmentError, "Failed to load worker assignments."),
     );
   }
 
@@ -612,7 +611,7 @@ export async function getDailyAttendance(
     .eq("organization_id", organizationId);
 
   if (workersError) {
-    throw new Error(`Failed to verify workers: ${workersError.message}`);
+    throw new Error(friendlyDbError(workersError, "Failed to verify workers."));
   }
 
   const validWorkerIds = (workers ?? []).map((worker) => worker.id);
@@ -655,7 +654,7 @@ export async function getDailyAttendance(
     .eq("attendance_date", attendanceDate);
 
   if (attendanceError) {
-    throw new Error(`Failed to load attendance: ${attendanceError.message}`);
+    throw new Error(friendlyDbError(attendanceError, "Failed to load attendance."));
   }
 
   return {
@@ -729,7 +728,7 @@ export async function saveDailyAttendance(input: {
     .in("id", uniqueWorkerIds);
 
   if (workersError) {
-    throw new Error(`Failed to verify workers: ${workersError.message}`);
+    throw new Error(friendlyDbError(workersError, "Failed to verify workers."));
   }
 
   if ((workers ?? []).length !== uniqueWorkerIds.length) {
@@ -758,7 +757,7 @@ export async function saveDailyAttendance(input: {
 
   if (projectsError) {
     throw new Error(
-      `Failed to verify attendance projects: ${projectsError.message}`,
+      friendlyDbError(projectsError, "Failed to verify attendance projects."),
     );
   }
 
@@ -797,7 +796,7 @@ export async function saveDailyAttendance(input: {
 
   if (existingError) {
     throw new Error(
-      `Failed to load existing attendance: ${existingError.message}`,
+      friendlyDbError(existingError, "Failed to load existing attendance."),
     );
   }
 
@@ -869,7 +868,7 @@ export async function saveDailyAttendance(input: {
         .eq("id", existingAttendance.id);
 
       if (updateError) {
-        throw new Error(`Failed to update attendance: ${updateError.message}`);
+        throw new Error(friendlyDbError(updateError, "Failed to update attendance."));
       }
 
       continue;
@@ -903,7 +902,7 @@ export async function saveDailyAttendance(input: {
       });
 
     if (insertError) {
-      throw new Error(`Failed to save attendance: ${insertError.message}`);
+      throw new Error(friendlyDbError(insertError, "Failed to save attendance."));
     }
   }
 
@@ -956,7 +955,7 @@ export async function getMonthlyWorkerAttendance(
     .eq("is_active", true);
 
   if (assignmentError) {
-    throw new Error(`Failed to load assignments: ${assignmentError.message}`);
+    throw new Error(friendlyDbError(assignmentError, "Failed to load assignments."));
   }
 
   const workerIds = [
@@ -990,7 +989,7 @@ export async function getMonthlyWorkerAttendance(
     .order("full_name", { ascending: true });
 
   if (workersError) {
-    throw new Error(`Failed to load workers: ${workersError.message}`);
+    throw new Error(friendlyDbError(workersError, "Failed to load workers."));
   }
 
   // 3. Load attendance records for the month
@@ -1008,7 +1007,7 @@ export async function getMonthlyWorkerAttendance(
     .lte("attendance_date", endDate);
 
   if (attendanceError) {
-    throw new Error(`Failed to load attendance: ${attendanceError.message}`);
+    throw new Error(friendlyDbError(attendanceError, "Failed to load attendance."));
   }
 
   // Group attendance by worker_id and date

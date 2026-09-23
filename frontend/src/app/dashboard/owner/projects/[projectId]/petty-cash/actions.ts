@@ -4,6 +4,59 @@ import { revalidatePath } from "next/cache"
 import { createClient } from "@/lib/supabase/server"
 
 // =========================================================
+// OWNER CONTEXT VERIFICATION
+// =========================================================
+
+async function getOwnerContext(projectId: string) {
+  const supabase = await createClient()
+
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser()
+
+  if (authError || !user) {
+    return { error: "You must be logged in." }
+  }
+
+  const { data: membership } =
+    await supabase
+      .from("organization_members")
+      .select("organization_id, role, status")
+      .eq("user_id", user.id)
+      .eq("role", "owner")
+      .eq("status", "active")
+      .maybeSingle()
+
+  if (!membership) {
+    return {
+      error:
+        "Only active organization owners can perform this action.",
+    }
+  }
+
+  const { data: project } =
+    await supabase
+      .from("projects")
+      .select("id, organization_id")
+      .eq("id", projectId)
+      .maybeSingle()
+
+  if (
+    !project ||
+    project.organization_id !==
+      membership.organization_id
+  ) {
+    return {
+      error:
+        "You do not have access to this project.",
+    }
+  }
+
+  return { supabase, user }
+}
+
+// =========================================================
 // ADD PETTY CASH EXPENSE
 // =========================================================
 
@@ -12,25 +65,18 @@ export async function addPettyCashExpense(
   formData: FormData
 ) {
   try {
-    const supabase = await createClient()
+    const result =
+      await getOwnerContext(projectId)
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      console.error(
-        "Petty cash authentication error:",
-        authError
-      )
-
+    if ("error" in result) {
       return {
         success: false,
-        error:
-          "You must be logged in to add an expense.",
+        error: result.error,
       }
     }
+
+    const supabase = result.supabase
+    const user = result.user
 
     const expenseDate =
       String(
@@ -237,26 +283,17 @@ export async function updatePettyCashExpense(
   formData: FormData
 ) {
   try {
-    const supabase =
-      await createClient()
+    const result =
+      await getOwnerContext(projectId)
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      console.error(
-        "Petty cash update authentication error:",
-        authError
-      )
-
+    if ("error" in result) {
       return {
         success: false,
-        error:
-          "You must be logged in to edit an expense.",
+        error: result.error,
       }
     }
+
+    const supabase = result.supabase
 
     if (
       !projectId ||
@@ -408,26 +445,17 @@ export async function deletePettyCashExpense(
   expenseId: string
 ) {
   try {
-    const supabase =
-      await createClient()
+    const result =
+      await getOwnerContext(projectId)
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      console.error(
-        "Petty cash delete authentication error:",
-        authError
-      )
-
+    if ("error" in result) {
       return {
         success: false,
-        error:
-          "You must be logged in to delete an expense.",
+        error: result.error,
       }
     }
+
+    const supabase = result.supabase
 
     if (
       !projectId ||
@@ -505,102 +533,3 @@ export async function deletePettyCashExpense(
 // =========================================================
 // GET PETTY CASH EXPENSES
 // =========================================================
-
-export async function getPettyCashExpenses(
-  projectId: string
-) {
-  try {
-    const supabase =
-      await createClient()
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      console.error(
-        "Petty cash authentication error:",
-        authError
-      )
-
-      return {
-        data: [],
-        error:
-          "You must be logged in to view expenses.",
-      }
-    }
-
-    if (!projectId) {
-      return {
-        data: [],
-        error:
-          "Invalid project.",
-      }
-    }
-
-    const {
-      data,
-      error,
-    } = await supabase
-      .from(
-        "petty_cash_expenses"
-      )
-      .select(`
-        id,
-        expense_number,
-        expense_date,
-        category,
-        description,
-        amount,
-        created_at
-      `)
-      .eq(
-        "project_id",
-        projectId
-      )
-      .order(
-        "expense_date",
-        {
-          ascending: false,
-        }
-      )
-      .order(
-        "created_at",
-        {
-          ascending: false,
-        }
-      )
-
-    if (error) {
-      console.error(
-        "Failed to load petty cash expenses:",
-        error
-      )
-
-      return {
-        data: [],
-        error:
-          "Unable to load petty cash expenses. Please try again.",
-      }
-    }
-
-    return {
-      data:
-        data ?? [],
-      error:
-        null,
-    }
-  } catch (error) {
-    console.error(
-      "Unexpected petty cash loading error:",
-      error
-    )
-
-    return {
-      data: [],
-      error:
-        "Something went wrong while loading petty cash expenses.",
-    }
-  }
-}

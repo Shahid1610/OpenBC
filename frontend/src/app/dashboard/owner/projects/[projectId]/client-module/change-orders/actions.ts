@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import { isValidTransition } from "./constants";
 
 async function assertProjectOwner(projectId: string) {
@@ -104,7 +105,7 @@ export async function createChangeOrder(
     .single();
 
   if (insertError) {
-    return { success: false, error: insertError.message };
+    return { success: false, error: friendlyDbError(insertError, "Couldn't create the change order. Please try again.") };
   }
 
   return { success: true, change_order_id: changeOrder.id };
@@ -160,7 +161,7 @@ export async function updateChangeOrder(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the change order. Please try again.") };
   }
 
   return { success: true };
@@ -205,7 +206,7 @@ export async function sendChangeOrderToClient(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't send the change order. Please try again.") };
   }
 
   return { success: true };
@@ -243,7 +244,7 @@ export async function cancelChangeOrder(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't cancel the change order. Please try again.") };
   }
 
   return { success: true };

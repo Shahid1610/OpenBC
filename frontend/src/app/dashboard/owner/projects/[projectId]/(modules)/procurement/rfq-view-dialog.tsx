@@ -40,7 +40,13 @@ export function RfqViewDialog({
   if (!open || !rfq) return null;
 
   const items = rfq.items || [];
-  const totalQty = items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
+  const units = Array.from(
+    new Set(items.map((it) => it.unit || it.material?.unit_of_measure || "Units"))
+  );
+  const hasMixedUnits = units.length > 1;
+  const totalQty = hasMixedUnits
+    ? null
+    : items.reduce((sum, it) => sum + Number(it.quantity || 0), 0);
 
   const generatedDate = new Date().toLocaleDateString("en-IN", {
     day: "2-digit",
@@ -214,10 +220,10 @@ export function RfqViewDialog({
                       Total Quotation Lines: {items.length}
                     </td>
                     <td className="p-2 text-right font-bold text-zinc-900 font-mono">
-                      {totalQty}
+                      {hasMixedUnits ? "—" : totalQty}
                     </td>
                     <td className="p-2 text-zinc-600 text-[11px]">
-                      Units Total
+                      {hasMixedUnits ? "Mixed units" : "Units Total"}
                     </td>
                   </tr>
                 </tfoot>

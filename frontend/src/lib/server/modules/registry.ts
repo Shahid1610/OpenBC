@@ -85,29 +85,3 @@ export async function getEnabledModules(
     toEnabledModule(row as ModuleRow)
   );
 }
-
-/**
- * Returns whether the organization has an enabled entitlement for a module
- * key. Matched on the `organization_modules` primary key
- * `(organization_id, module_key)`; an owner bypasses this at the UI layer.
- */
-export async function hasModuleAccess(
-  orgId: string,
-  moduleKey: string
-): Promise<boolean> {
-  const supabase = await createClient();
-
-  const { data, error } = await supabase
-    .from("organization_modules")
-    .select("module_key")
-    .eq("organization_id", orgId)
-    .eq("module_key", moduleKey)
-    .eq("enabled", true)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(`Failed to check module access: ${error.message}`);
-  }
-
-  return data !== null;
-}

@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { ErrorBanner } from "@/components/ui/error-banner";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import CommonAttendanceDashboard, {
   type Project,
   type Worker,
@@ -40,23 +42,36 @@ export default async function CommonAttendancePage() {
 
   const organizationId = membership.organization_id;
 
+  let projects: Project[] = [];
+  let workers: Worker[] = [];
+  let assignments: Assignment[] = [];
+  let crews: Crew[] = [];
+  let crewAssignments: CrewProjectAssignment[] = [];
+  let today = "";
+  let initialWorkerAttendance: WorkerAttendanceRecord[] = [];
+  let initialCrewAttendance: CrewAttendanceRecord[] = [];
+  let standardHoursPerDay = 8;
+
+  try {
   /* ---------------------------------------------------------
      3. ORGANIZATION PROJECTS
   --------------------------------------------------------- */
-  const { data: projects, error: projectsError } = await supabase
+  const { data: projectsResult, error: projectsError } = await supabase
     .from("projects")
     .select("id, name, organization_id")
     .eq("organization_id", organizationId)
     .order("name", { ascending: true });
 
   if (projectsError) {
-    throw new Error(`Failed to load projects: ${projectsError.message}`);
+    throw new Error(friendlyDbError(projectsError, "Failed to load projects."));
   }
+
+  projects = (projectsResult ?? []) as Project[];
 
   /* ---------------------------------------------------------
      4. ALL ORGANIZATION WORKERS
   --------------------------------------------------------- */
-  const { data: workers, error: workersError } = await supabase
+  const { data: workersResult, error: workersError } = await supabase
     .from("workers")
     .select(
       `
@@ -76,16 +91,16 @@ export default async function CommonAttendancePage() {
     .order("full_name", { ascending: true });
 
   if (workersError) {
-    throw new Error(`Failed to load workers: ${workersError.message}`);
+    throw new Error(friendlyDbError(workersError, "Failed to load workers."));
   }
 
-  const workerIds = (workers ?? []).map((w) => w.id);
+  workers = (workersResult ?? []) as Worker[];
+
+  const workerIds = workers.map((w) => w.id);
 
   /* ---------------------------------------------------------
      5. WORKER ASSIGNMENTS (ACTIVE & HISTORICAL)
   --------------------------------------------------------- */
-  let assignments: Assignment[] = [];
-
   if (workerIds.length > 0) {
     const { data: allAssignments, error: assignmentsError } = await supabase
       .from("worker_project_assignments")
@@ -103,7 +118,7 @@ export default async function CommonAttendancePage() {
       .order("assigned_at", { ascending: false });
 
     if (assignmentsError) {
-      throw new Error(`Failed to load worker assignments: ${assignmentsError.message}`);
+      throw new Error(friendlyDbError(assignmentsError, "Failed to load worker assignments."));
     }
 
     assignments = (allAssignments ?? []) as Assignment[];
@@ -112,7 +127,7 @@ export default async function CommonAttendancePage() {
   /* ---------------------------------------------------------
      6. ORGANIZATION CONTRACTOR CREWS
   --------------------------------------------------------- */
-  const { data: crews, error: crewsError } = await supabase
+  const { data: crewsResult, error: crewsError } = await supabase
     .from("contractor_crews")
     .select(
       `
@@ -131,15 +146,16 @@ export default async function CommonAttendancePage() {
     .order("company_name", { ascending: true });
 
   if (crewsError) {
-    throw new Error(`Failed to load contractor crews: ${crewsError.message}`);
+    throw new Error(friendlyDbError(crewsError, "Failed to load contractor crews."));
   }
 
-  const crewIds = (crews ?? []).map((c) => c.id);
+  crews = (crewsResult ?? []) as Crew[];
+
+  const crewIds = crews.map((c) => c.id);
 
   /* ---------------------------------------------------------
      7. CREW PROJECT ASSIGNMENTS (ACTIVE & HISTORICAL MULTI-PROJECT)
   --------------------------------------------------------- */
-  let crewAssignments: CrewProjectAssignment[] = [];
   try {
     const { data: ccpaData, error: ccpaError } = await supabase
       .from("contractor_crew_project_assignments")
@@ -177,7 +193,7 @@ export default async function CommonAttendancePage() {
           is_active: true,
           assigned_at: new Date().toISOString(),
           unassigned_at: null,
-          project: projects?.find((p) => p.id === c.project_id) || null,
+          project: projects.find((p) => p.id === c.project_id) || null,
         });
       }
     }
@@ -192,7 +208,7 @@ export default async function CommonAttendancePage() {
     .eq("organization_id", organizationId)
     .maybeSingle();
 
-  const standardHoursPerDay =
+  standardHoursPerDay =
     typeof labourSettings?.standard_hours_per_day === "number" &&
     labourSettings.standard_hours_per_day > 0
       ? labourSettings.standard_hours_per_day
@@ -201,7 +217,6 @@ export default async function CommonAttendancePage() {
   /* ---------------------------------------------------------
      9. TODAY'S INITIAL ATTENDANCE
   --------------------------------------------------------- */
-  let today = "";
   try {
     today = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Kolkata",
@@ -214,7 +229,6 @@ export default async function CommonAttendancePage() {
     today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   }
 
-  let initialWorkerAttendance: WorkerAttendanceRecord[] = [];
   if (workerIds.length > 0) {
     const { data: wa, error: waError } = await supabase
       .from("worker_attendance")
@@ -232,13 +246,12 @@ export default async function CommonAttendancePage() {
       .eq("attendance_date", today);
 
     if (waError) {
-      throw new Error(`Failed to load today's worker attendance: ${waError.message}`);
+      throw new Error(friendlyDbError(waError, "Failed to load today's worker attendance."));
     }
 
     initialWorkerAttendance = (wa ?? []) as WorkerAttendanceRecord[];
   }
 
-  let initialCrewAttendance: CrewAttendanceRecord[] = [];
   if (crewIds.length > 0) {
     const { data: ca, error: caError } = await supabase
       .from("contractor_crew_attendance")
@@ -256,18 +269,30 @@ export default async function CommonAttendancePage() {
       .eq("attendance_date", today);
 
     if (caError) {
-      throw new Error(`Failed to load today's crew attendance: ${caError.message}`);
+      throw new Error(friendlyDbError(caError, "Failed to load today's crew attendance."));
     }
 
     initialCrewAttendance = (ca ?? []) as CrewAttendanceRecord[];
   }
 
+  } catch (error) {
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load attendance">
+          {error instanceof Error
+            ? error.message
+            : "Something went wrong. Please refresh the page and try again."}
+        </ErrorBanner>
+      </div>
+    );
+  }
+
   return (
     <CommonAttendanceDashboard
-      projects={(projects ?? []) as Project[]}
-      workers={(workers ?? []) as Worker[]}
+      projects={projects}
+      workers={workers}
       assignments={assignments}
-      crews={(crews ?? []) as Crew[]}
+      crews={crews}
       initialCrewAssignments={crewAssignments}
       initialAttendanceDate={today}
       initialWorkerAttendance={initialWorkerAttendance}

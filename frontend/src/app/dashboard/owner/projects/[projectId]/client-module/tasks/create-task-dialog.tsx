@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { createTask } from "./actions";
 import { PRIORITY_LABELS } from "./constants";
 
@@ -265,9 +266,7 @@ export function CreateTaskDialog({
           </div>
 
           {/* Error */}
-          {error && (
-            <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-          )}
+          {error && <ErrorBanner>{error}</ErrorBanner>}
 
           {/* Actions */}
           <div className="flex justify-end gap-2 pt-2">

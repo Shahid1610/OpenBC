@@ -18,8 +18,6 @@ export default function TokenRedemptionPage() {
           return;
         }
 
-        console.log("Token from URL:", JSON.stringify(token));
-
         // 1. Check for an existing Auth user.
         // `user` is reassigned below (anonymous auth), so it is declared as
         // `let` separately from the const-only auth result fields.
@@ -33,12 +31,8 @@ export default function TokenRedemptionPage() {
           console.error("Get user error:", userError);
         }
 
-        console.log("Existing Auth user:", user);
-
         // 2. Create an anonymous Auth user if one doesn't exist.
         if (!user) {
-          console.log("No Auth user. Creating anonymous session...");
-
           const { data: authData, error: authError } =
             await supabaseBrowser.auth.signInAnonymously();
 
@@ -51,8 +45,6 @@ export default function TokenRedemptionPage() {
           }
 
           user = authData.user;
-
-          console.log("Anonymous Auth user created:", user);
         }
 
         // 3. Verify that we actually have an Auth user.
@@ -60,8 +52,6 @@ export default function TokenRedemptionPage() {
           setError("Unable to establish client authentication.");
           return;
         }
-
-        console.log("Authenticated user ID:", user.id);
 
         // 4. Verify the session exists before calling the RPC.
         const {
@@ -80,11 +70,7 @@ export default function TokenRedemptionPage() {
           return;
         }
 
-        console.log("Supabase session exists:", true);
-
         // 5. Redeem the client access token.
-        console.log("Calling redeem_client_token...");
-
         const { data: redeemData, error: redeemError } =
           await supabaseBrowser.rpc("redeem_client_token", {
             p_token: token,

@@ -4,7 +4,7 @@ export type MaterialRequestStatus = "pending" | "approved" | "rejected" | "fulfi
 export type PriorityLevel = "low" | "medium" | "high" | "urgent";
 export type RfqStatus = "open" | "quoted" | "awarded" | "cancelled";
 export type RfqInvitationStatus = "invited" | "quoted" | "declined";
-export type PurchaseOrderSource = "direct" | "rfq";
+export type PurchaseOrderSource = "rfq";
 export type PurchaseOrderStatus = "pending" | "approved" | "in_transit" | "delivered" | "cancelled";
 
 export type PoGrnStatus = "not_received" | "partially_received" | "received";

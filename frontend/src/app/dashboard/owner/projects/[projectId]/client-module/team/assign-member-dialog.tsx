@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { assignMemberToProject } from "./actions";
 import type { EligibleEngineer } from "./page";
 
@@ -105,9 +106,7 @@ export function AssignMemberDialog({
             </div>
           )}
 
-          {error && (
-            <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-          )}
+          {error && <ErrorBanner>{error}</ErrorBanner>}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button

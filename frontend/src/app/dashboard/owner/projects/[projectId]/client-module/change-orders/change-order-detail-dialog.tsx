@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import {
   STATUS_LABELS,
   STATUS_COLORS,
@@ -428,9 +429,7 @@ export function ChangeOrderDetailDialog({
           )}
 
           {/* Error */}
-          {error && (
-            <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-          )}
+          {error && <ErrorBanner>{error}</ErrorBanner>}
 
           {/* Actions */}
           <div className="flex justify-end gap-2 pt-2 border-t">

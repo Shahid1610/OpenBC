@@ -4,16 +4,16 @@ import { createClient } from "@/lib/supabase/server";
 export default async function DashboardPage() {
   const supabase = await createClient();
 
-  const { data: { session } } = await supabase.auth.getSession();
+  const { data: { user } } = await supabase.auth.getUser();
 
-  if (!session) {
+  if (!user) {
     redirect("/login");
   }
 
   const { data: profile } = await supabase
     .from("profiles")
     .select("is_super_admin")
-    .eq("id", session.user.id)
+    .eq("id", user.id)
     .single();
 
   if (profile?.is_super_admin) {
@@ -23,7 +23,7 @@ export default async function DashboardPage() {
   const { data: membership } = await supabase
     .from("organization_members")
     .select("role")
-    .eq("user_id", session.user.id)
+    .eq("user_id", user.id)
     .single();
 
   if (membership?.role === "owner") {

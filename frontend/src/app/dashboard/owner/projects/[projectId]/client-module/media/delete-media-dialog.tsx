@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { deleteMedia } from "./actions";
 import type { MediaItem } from "./media-gallery";
 
@@ -52,9 +53,7 @@ export function DeleteMediaDialog({
           and remove it from the project. This action cannot be undone.
         </p>
 
-        {error && (
-          <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>
-        )}
+        {error && <ErrorBanner>{error}</ErrorBanner>}
 
         <div className="mt-5 flex justify-end gap-2">
           <Button

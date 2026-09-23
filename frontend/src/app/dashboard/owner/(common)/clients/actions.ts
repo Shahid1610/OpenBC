@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 async function requireActiveOwner() {
   const supabase = await createClient();
@@ -183,7 +184,10 @@ export async function generateMagicLink(
   });
 
   if (error || !data) {
-    return { success: false, error: error?.message ?? "Unable to generate magic link" };
+    return {
+      success: false,
+      error: friendlyDbError(error, "Unable to generate magic link. Please try again."),
+    };
   }
 
   return { success: true, plaintextToken: data as string };
@@ -205,7 +209,10 @@ export async function revokeMagicLink(
   });
 
   if (error) {
-    return { success: false, error: error.message };
+    return {
+      success: false,
+      error: friendlyDbError(error, "Unable to revoke magic link. Please try again."),
+    };
   }
 
   return { success: true };

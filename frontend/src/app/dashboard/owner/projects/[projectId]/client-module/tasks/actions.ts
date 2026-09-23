@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 const VALID_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 const VALID_STATUSES = ["todo", "in_progress", "blocked", "completed", "cancelled"] as const;
@@ -131,7 +132,7 @@ export async function createTask(
     .single();
 
   if (insertError) {
-    return { success: false, error: insertError.message };
+    return { success: false, error: friendlyDbError(insertError, "Couldn't create the task. Please try again.") };
   }
 
   return { success: true, task_id: task.id };
@@ -167,7 +168,7 @@ export async function updateTaskStatus(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the task. Please try again.") };
   }
 
   return { success: true };
@@ -213,7 +214,7 @@ export async function reassignTask(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't reassign the task. Please try again.") };
   }
 
   return { success: true };

@@ -14,7 +14,6 @@ interface MaterialRequestDialogProps {
   projectId: string;
   materials: Material[];
   vendors: Vendor[];
-  onRfqCreated?: (rfqId: string) => void;
 }
 
 interface MrLineItem {
@@ -36,7 +35,6 @@ export function MaterialRequestDialog({
   projectId,
   materials,
   vendors,
-  onRfqCreated,
 }: MaterialRequestDialogProps) {
   const [procurementPath, setProcurementPath] = useState<ProcurementPath>("full_sourcing");
   const [urgency, setUrgency] = useState<PriorityLevel>("medium");
@@ -163,7 +161,7 @@ export function MaterialRequestDialog({
 
     setLoading(true);
     try {
-      const result = await createMaterialRequest(projectId, {
+      await createMaterialRequest(projectId, {
         procurementPath,
         urgency,
         requiredBy: requiredBy || null,
