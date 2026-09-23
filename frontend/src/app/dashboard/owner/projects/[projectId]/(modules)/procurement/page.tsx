@@ -1,5 +1,6 @@
 import { redirect, notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { getProcurementData } from "./actions";
 import { ProcurementDashboard } from "./procurement-dashboard";
 
@@ -59,7 +60,20 @@ export default async function ProcurementPage({ params }: PageProps) {
   /*
    * 4. Load Procurement Data
    */
-  const data = await getProcurementData(projectId);
+  let data: Awaited<ReturnType<typeof getProcurementData>>;
+  try {
+    data = await getProcurementData(projectId);
+  } catch (error) {
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load procurement">
+          {error instanceof Error
+            ? error.message
+            : "Something went wrong. Please refresh the page and try again."}
+        </ErrorBanner>
+      </div>
+    );
+  }
 
   return (
     <ProcurementDashboard

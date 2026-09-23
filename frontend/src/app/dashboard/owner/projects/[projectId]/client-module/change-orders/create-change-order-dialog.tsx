@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { createChangeOrder, getProjectClients } from "./actions";
 
 interface ChangeOrderItem {
@@ -215,9 +216,7 @@ export function CreateChangeOrderDialog({
             </div>
           </div>
 
-          {error && (
-            <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-          )}
+          {error && <ErrorBanner>{error}</ErrorBanner>}
 
           <div className="flex justify-end gap-2 pt-2">
             <Button type="button" variant="outline" onClick={handleClose}>

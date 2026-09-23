@@ -1,5 +1,6 @@
 import { redirect, notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { getBoqData } from "./actions";
 import { BoqDashboard } from "./boq-dashboard";
 
@@ -58,7 +59,20 @@ export default async function BoqPage({ params }: PageProps) {
   /*
    * 4. Load BOQ & Measurement Data
    */
-  const data = await getBoqData(projectId);
+  let data: Awaited<ReturnType<typeof getBoqData>>;
+  try {
+    data = await getBoqData(projectId);
+  } catch (error) {
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load the bill of quantities">
+          {error instanceof Error
+            ? error.message
+            : "Something went wrong. Please refresh the page and try again."}
+        </ErrorBanner>
+      </div>
+    );
+  }
 
   return (
     <BoqDashboard

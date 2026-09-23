@@ -1,5 +1,6 @@
 import { redirect, notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { getSiteInventoryData } from "./actions";
 import { InventoryDashboard } from "./inventory-dashboard";
 
@@ -59,7 +60,20 @@ export default async function SiteInventoryPage({ params }: PageProps) {
   /*
    * 4. Load Site Inventory Data
    */
-  const data = await getSiteInventoryData(projectId);
+  let data: Awaited<ReturnType<typeof getSiteInventoryData>>;
+  try {
+    data = await getSiteInventoryData(projectId);
+  } catch (error) {
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load site inventory">
+          {error instanceof Error
+            ? error.message
+            : "Something went wrong. Please refresh the page and try again."}
+        </ErrorBanner>
+      </div>
+    );
+  }
 
   return (
     <InventoryDashboard
@@ -68,6 +82,7 @@ export default async function SiteInventoryPage({ params }: PageProps) {
       materials={data.materials}
       stockItems={data.stockItems}
       transactions={data.transactions}
+      transactionCount={data.transactionCount}
       crews={data.crews}
       workers={data.workers}
       tasks={data.tasks}

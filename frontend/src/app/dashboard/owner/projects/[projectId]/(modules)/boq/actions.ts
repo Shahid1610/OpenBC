@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import type {
   BoqDashboardData,
   BoqItem,
@@ -121,7 +122,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     .order("item_number", { ascending: true });
 
   if (itemsError) {
-    console.error("Error loading BOQ items:", itemsError);
+    throw new Error(friendlyDbError(itemsError, "Failed to load BOQ items."));
   }
 
   // 2. Fetch current progress from the derived view
@@ -130,7 +131,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     .select("boq_item_id, measured_quantity_to_date, logged_at");
 
   if (progressError) {
-    console.error("Error loading BOQ progress view:", progressError);
+    throw new Error(friendlyDbError(progressError, "Failed to load BOQ progress."));
   }
 
   const progressMap = new Map<string, BoqItemCurrentProgress>();
@@ -177,7 +178,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     .order("logged_at", { ascending: false });
 
   if (logsError) {
-    console.error("Error loading BOQ measurement logs:", logsError);
+    throw new Error(friendlyDbError(logsError, "Failed to load measurement history."));
   }
 
   // Filter logs for this project's BOQ items
@@ -285,7 +286,7 @@ export async function createBoqItem(
 
     if (insertError) {
       console.error("Error creating BOQ item:", insertError);
-      return { success: false, error: insertError.message };
+      return { success: false, error: friendlyDbError(insertError, "Failed to create BOQ item.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
@@ -349,7 +350,7 @@ export async function updateBoqItem(
 
     if (updateError) {
       console.error("Error updating BOQ item:", updateError);
-      return { success: false, error: updateError.message };
+      return { success: false, error: friendlyDbError(updateError, "Failed to update BOQ item.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
@@ -382,7 +383,7 @@ export async function deleteBoqItem(
 
     if (deleteError) {
       console.error("Error deleting BOQ item:", deleteError);
-      return { success: false, error: deleteError.message };
+      return { success: false, error: friendlyDbError(deleteError, "Failed to delete BOQ item.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
@@ -418,7 +419,7 @@ export async function logMeasurement(
 
     if (insertError) {
       console.error("Error recording measurement log:", insertError);
-      return { success: false, error: insertError.message };
+      return { success: false, error: friendlyDbError(insertError, "Failed to record measurement.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
@@ -455,7 +456,7 @@ export async function updateMeasurementLog(
 
     if (updateError) {
       console.error("Error updating measurement log:", updateError);
-      return { success: false, error: updateError.message };
+      return { success: false, error: friendlyDbError(updateError, "Failed to update measurement.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
@@ -483,7 +484,7 @@ export async function deleteMeasurementLog(
 
     if (deleteError) {
       console.error("Error deleting measurement log:", deleteError);
-      return { success: false, error: deleteError.message };
+      return { success: false, error: friendlyDbError(deleteError, "Failed to delete measurement.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);

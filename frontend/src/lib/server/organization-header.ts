@@ -4,6 +4,30 @@ import { createClient } from "@/lib/supabase/server";
 import type { OrganizationDocumentHeaderInfo } from "@/components/shared/document-header";
 
 /**
+ * Verifies the current user is an active member of the given organization.
+ */
+async function requireActiveMember(
+  organizationId: string,
+): Promise<boolean> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return false;
+
+  const { data: membership } = await supabase
+    .from("organization_members")
+    .select("id")
+    .eq("user_id", user.id)
+    .eq("organization_id", organizationId)
+    .eq("status", "active")
+    .maybeSingle();
+
+  return Boolean(membership);
+}
+
+/**
  * Server helper to load organization branding and document header settings.
  * Generates signed URLs for private storage assets (logo and letterhead).
  */
@@ -11,6 +35,8 @@ export async function getOrganizationDocumentHeader(
   organizationId: string,
 ): Promise<OrganizationDocumentHeaderInfo | null> {
   if (!organizationId) return null;
+
+  if (!(await requireActiveMember(organizationId))) return null;
 
   const supabase = await createClient();
 
@@ -145,5 +171,8 @@ export async function getProjectOrganizationHeaderAction(
     .maybeSingle();
 
   if (!project?.organization_id) return null;
+
+  if (!(await requireActiveMember(project.organization_id))) return null;
+
   return getOrganizationDocumentHeader(project.organization_id);
 }

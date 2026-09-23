@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import type { VisibilityCategory } from "./types";
 
 export async function toggleVisibilitySetting(
@@ -48,7 +49,7 @@ export async function toggleVisibilitySetting(
   });
 
   if (error) {
-    return { success: false, error: error.message };
+    return { success: false, error: friendlyDbError(error, "Couldn't update the visibility setting. Please try again.") };
   }
 
   return data as { success: boolean; error?: string; old_value?: boolean; new_value?: boolean };

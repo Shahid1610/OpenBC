@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 async function assertProjectOwner(projectId: string) {
   const supabase = await createClient();
@@ -107,7 +108,7 @@ export async function createDecision(
     .single();
 
   if (insertError) {
-    return { success: false, error: insertError.message };
+    return { success: false, error: friendlyDbError(insertError, "Couldn't create the decision. Please try again.") };
   }
 
   const optionsToInsert = formData.options.map((opt, index) => ({
@@ -124,7 +125,7 @@ export async function createDecision(
     .insert(optionsToInsert);
 
   if (optionsError) {
-    return { success: false, error: optionsError.message };
+    return { success: false, error: friendlyDbError(optionsError, "Couldn't save the decision options. Please try again.") };
   }
 
   return { success: true, decision_id: decision.id };
@@ -159,7 +160,7 @@ export async function updateDecision(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the decision. Please try again.") };
   }
 
   return { success: true };
@@ -203,7 +204,7 @@ export async function sendDecisionToClient(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't send the decision. Please try again.") };
   }
 
   return { success: true };
@@ -238,7 +239,7 @@ export async function closeDecision(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't close the decision. Please try again.") };
   }
 
   return { success: true };
@@ -283,7 +284,7 @@ export async function addDecisionOption(
     .single();
 
   if (insertError) {
-    return { success: false, error: insertError.message };
+    return { success: false, error: friendlyDbError(insertError, "Couldn't add the option. Please try again.") };
   }
 
   return { success: true, option_id: newOption.id };
@@ -331,7 +332,7 @@ export async function updateDecisionOption(
     .eq("decision_id", decisionId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the option. Please try again.") };
   }
 
   return { success: true };
@@ -375,7 +376,7 @@ export async function removeDecisionOption(
     .eq("decision_id", decisionId);
 
   if (deleteError) {
-    return { success: false, error: deleteError.message };
+    return { success: false, error: friendlyDbError(deleteError, "Couldn't remove the option. Please try again.") };
   }
 
   return { success: true };

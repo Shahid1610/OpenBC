@@ -120,7 +120,6 @@ export default async function EditEstimatePage({
         <div className="mt-6">
           <EstimateEditForm
             estimate={estimate}
-            clients={formDataResult.clients}
             materials={formDataResult.materials}
           />
         </div>

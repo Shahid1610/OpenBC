@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError, friendlyStorageError } from "@/lib/server/friendly-errors";
 import type { DocumentItem } from "./document-list";
 
 const DOCUMENTS_BUCKET = "project-documents";
@@ -72,7 +73,7 @@ export async function uploadDocument(
     });
 
   if (uploadError) {
-    return { success: false, error: `Storage upload failed: ${uploadError.message}` };
+    return { success: false, error: `Storage upload failed: ${friendlyStorageError(uploadError)}` };
   }
 
   const { data, error: insertError } = await supabase
@@ -90,7 +91,7 @@ export async function uploadDocument(
     .single();
 
   if (insertError) {
-    return { success: false, error: `Failed to save document: ${insertError.message}` };
+    return { success: false, error: friendlyDbError(insertError, "Failed to save the document. Please try again.") };
   }
 
   const { data: signed } = await supabase.storage
@@ -133,7 +134,7 @@ export async function deleteDocument(
     .eq("project_id", projectId);
 
   if (deleteError) {
-    return { success: false, error: deleteError.message };
+    return { success: false, error: friendlyDbError(deleteError, "Couldn't delete the document. Please try again.") };
   }
 
   if (document.storage_path) {
@@ -144,7 +145,7 @@ export async function deleteDocument(
     if (storageError) {
       return {
         success: false,
-        error: `Document metadata deleted but storage cleanup failed: ${storageError.message}`,
+        error: `Document metadata deleted but storage cleanup failed: ${friendlyStorageError(storageError)}`,
       };
     }
   }
@@ -189,7 +190,7 @@ export async function publishDocument(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't publish the document. Please try again.") };
   }
 
   return { success: true };

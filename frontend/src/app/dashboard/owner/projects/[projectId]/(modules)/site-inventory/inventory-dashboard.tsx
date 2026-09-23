@@ -11,8 +11,6 @@ import {
   IconSearch,
   IconFilter,
   IconAlertTriangle,
-  IconCheck,
-  IconX,
   IconHistory,
   IconBuildingStore,
   IconFileText,
@@ -21,6 +19,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ErrorBanner } from "@/components/ui/error-banner";
+import { Pagination } from "@/components/ui/pagination";
 import { MaterialReceiveDialog } from "./material-receive-dialog";
 import { MaterialIssueDialog } from "./material-issue-dialog";
 import { MaterialReturnDialog } from "./material-return-dialog";
@@ -42,6 +42,7 @@ export function InventoryDashboard({
   materials,
   stockItems,
   transactions,
+  transactionCount,
   crews,
   workers,
   tasks,
@@ -52,6 +53,7 @@ export function InventoryDashboard({
   materials: Material[];
   stockItems: SiteInventoryItem[];
   transactions: InventoryTransaction[];
+  transactionCount: number;
   crews: RecipientCrew[];
   workers: RecipientWorker[];
   tasks: ProjectTask[];
@@ -68,10 +70,16 @@ export function InventoryDashboard({
   const [returnOpen, setReturnOpen] = useState(false);
   const [createMaterialOpen, setCreateMaterialOpen] = useState(false);
 
+  // Inline action error
+  const [actionError, setActionError] = useState<string | null>(null);
+
   // Filters
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
   const [txnTypeFilter, setTxnTypeFilter] = useState<string>("ALL");
+
+  const [txnPage, setTxnPage] = useState(1);
+  const TXNS_PER_PAGE = 15;
 
   // Handle success callback
   function handleActionSuccess() {
@@ -86,8 +94,7 @@ export function InventoryDashboard({
   const lowStockCount = stockItems.filter(
     (s) => s.quantity_on_hand > 0 && s.quantity_on_hand <= s.minimum_stock_level
   ).length;
-  const outOfStockCount = stockItems.filter((s) => s.quantity_on_hand <= 0).length;
-  const totalMovements = transactions.length;
+  const totalMovements = transactionCount;
 
   // Filtered Stock Items
   const filteredStock = stockItems.filter((item) => {
@@ -119,6 +126,13 @@ export function InventoryDashboard({
     return matchesSearch && matchesType;
   });
 
+  const txnTotalPages = Math.max(1, Math.ceil(filteredTransactions.length / TXNS_PER_PAGE));
+  const safeTxnPage = Math.min(txnPage, txnTotalPages);
+  const visibleTransactions = filteredTransactions.slice(
+    (safeTxnPage - 1) * TXNS_PER_PAGE,
+    safeTxnPage * TXNS_PER_PAGE
+  );
+
   // Filtered Catalog Materials
   const filteredMaterials = materials.filter((m) => {
     const matchesSearch =
@@ -130,6 +144,7 @@ export function InventoryDashboard({
 
   // Toggle material active status
   async function handleToggleActive(material: Material) {
+    setActionError(null);
     try {
       const res = await updateMaterial(projectId, material.id, {
         is_active: !material.is_active,
@@ -137,15 +152,16 @@ export function InventoryDashboard({
       if (res.success) {
         router.refresh();
       } else {
-        alert(res.error || "Failed to update material.");
+        setActionError(res.error || "Failed to update material.");
       }
-    } catch (err: any) {
-      alert(err.message || "Failed to update material.");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to update material.");
     }
   }
 
   return (
     <div className="space-y-6">
+      {actionError && <ErrorBanner>{actionError}</ErrorBanner>}
       {/* Header & Quick Action Buttons */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b pb-4 dark:border-zinc-800">
         <div>
@@ -510,7 +526,7 @@ export function InventoryDashboard({
                     </td>
                   </tr>
                 ) : (
-                  filteredTransactions.map((t) => {
+                  visibleTransactions.map((t) => {
                     const mat = t.material;
                     const dateStr = new Date(t.created_at).toLocaleString(undefined, {
                       dateStyle: "short",
@@ -582,6 +598,11 @@ export function InventoryDashboard({
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={safeTxnPage}
+            totalPages={txnTotalPages}
+            onPageChange={setTxnPage}
+          />
         </div>
       )}
 
@@ -708,7 +729,6 @@ export function InventoryDashboard({
         materials={materials}
         crews={crews}
         workers={workers}
-        transactions={transactions}
         open={returnOpen}
         onOpenChange={setReturnOpen}
         onSuccess={handleActionSuccess}

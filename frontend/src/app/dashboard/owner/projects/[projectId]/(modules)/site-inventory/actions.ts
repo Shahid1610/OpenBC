@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import type {
   CreateMaterialInput,
   UpdateMaterialInput,
@@ -41,7 +42,7 @@ async function getOwnerContext(projectId?: string) {
     .maybeSingle();
 
   if (membershipError) {
-    throw new Error(`Failed to verify organization membership: ${membershipError.message}`);
+    throw new Error(friendlyDbError(membershipError, "Failed to verify your organization membership."));
   }
 
   if (!membership) {
@@ -61,7 +62,7 @@ async function getOwnerContext(projectId?: string) {
     .maybeSingle();
 
   if (projectError) {
-    throw new Error(`Failed to verify project: ${projectError.message}`);
+    throw new Error(friendlyDbError(projectError, "Failed to verify the project."));
   }
 
   if (!project) {
@@ -76,60 +77,21 @@ async function getOwnerContext(projectId?: string) {
 }
 
 /**
- * Generate next material code atomically using org_sequences (e.g. MAT-0001)
+ * Generate next material code atomically via the DB sequence (e.g. MAT-0001)
  */
 async function generateNextMaterialCode(
   supabase: Awaited<ReturnType<typeof createClient>>,
   organizationId: string
 ): Promise<string> {
-  // 1. Try advancing org_sequences
-  const { data: seqData, error: seqError } = await supabase
-    .from("org_sequences")
-    .select("current_value")
-    .eq("organization_id", organizationId)
-    .eq("sequence_type", "material")
-    .maybeSingle();
+  const { data, error } = await supabase.rpc("generate_material_code", {
+    p_organization_id: organizationId,
+  });
 
-  let nextVal = 1;
-
-  if (!seqError && seqData) {
-    nextVal = (seqData.current_value ?? 0) + 1;
-    await supabase
-      .from("org_sequences")
-      .update({ current_value: nextVal })
-      .eq("organization_id", organizationId)
-      .eq("sequence_type", "material");
-  } else {
-    // Scan existing materials for highest MAT-XXXX
-    const { data: existingMaterials } = await supabase
-      .from("materials")
-      .select("item_code")
-      .eq("organization_id", organizationId)
-      .like("item_code", "MAT-%")
-      .order("item_code", { ascending: false })
-      .limit(100);
-
-    let highest = 0;
-    for (const row of existingMaterials ?? []) {
-      const match = row.item_code?.match(/^MAT-(\d+)$/i);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (!isNaN(num) && num > highest) {
-          highest = num;
-        }
-      }
-    }
-    nextVal = highest + 1;
-
-    await supabase.from("org_sequences").upsert({
-      organization_id: organizationId,
-      sequence_type: "material",
-      prefix: "MAT-",
-      current_value: nextVal,
-    });
+  if (error || !data) {
+    throw new Error("Unable to generate a material code. Please try again.");
   }
 
-  return `MAT-${String(nextVal).padStart(4, "0")}`;
+  return data as string;
 }
 
 /**
@@ -139,6 +101,7 @@ export async function getSiteInventoryData(projectId: string): Promise<{
   materials: Material[];
   stockItems: SiteInventoryItem[];
   transactions: InventoryTransaction[];
+  transactionCount: number;
   crews: RecipientCrew[];
   workers: RecipientWorker[];
   tasks: ProjectTask[];
@@ -154,7 +117,7 @@ export async function getSiteInventoryData(projectId: string): Promise<{
     .order("name", { ascending: true });
 
   if (materialsErr) {
-    console.error("Error loading materials:", materialsErr);
+    throw new Error(friendlyDbError(materialsErr, "Failed to load materials."));
   }
 
   const materials: Material[] = materialsData ?? [];
@@ -170,10 +133,10 @@ export async function getSiteInventoryData(projectId: string): Promise<{
     .order("updated_at", { ascending: false });
 
   if (stockErr) {
-    console.error("Error loading site stock:", stockErr);
+    throw new Error(friendlyDbError(stockErr, "Failed to load site stock."));
   }
 
-  const stockItems: SiteInventoryItem[] = (stockData ?? []).map((s: any) => ({
+  const stockItems: SiteInventoryItem[] = (stockData ?? []).map((s) => ({
     ...s,
     quantity_on_hand: Number(s.quantity_on_hand),
     minimum_stock_level: Number(s.minimum_stock_level),
@@ -196,16 +159,22 @@ export async function getSiteInventoryData(projectId: string): Promise<{
     .limit(150);
 
   if (txnErr) {
-    console.error("Error loading inventory transactions:", txnErr);
+    throw new Error(friendlyDbError(txnErr, "Failed to load inventory history."));
   }
 
-  const transactions: InventoryTransaction[] = (txnData ?? []).map((t: any) => ({
+  const transactions: InventoryTransaction[] = (txnData ?? []).map((t) => ({
     ...t,
     quantity: Number(t.quantity),
     balance_after: Number(t.balance_after),
     unit_cost: t.unit_cost ? Number(t.unit_cost) : null,
     total_cost: t.total_cost ? Number(t.total_cost) : null,
   }));
+
+  // Exact ledger count (the slice above is capped for display only)
+  const { count: transactionCount } = await supabase
+    .from("inventory_transactions")
+    .select("id", { count: "exact", head: true })
+    .eq("project_id", projectId);
 
   // 4. Fetch crews for project/org
   const { data: crewsData } = await supabase
@@ -241,6 +210,7 @@ export async function getSiteInventoryData(projectId: string): Promise<{
     materials,
     stockItems,
     transactions,
+    transactionCount: transactionCount ?? 0,
     crews: crewsData ?? [],
     workers: workersData ?? [],
     tasks: tasksData ?? [],
@@ -284,13 +254,13 @@ export async function createMaterial(
       .single();
 
     if (insertError) {
-      return { success: false, error: insertError.message };
+      return { success: false, error: friendlyDbError(insertError, "Failed to create material.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/site-inventory`);
     return { success: true, material: newMaterial };
-  } catch (err: any) {
-    return { success: false, error: err.message || "Failed to create material." };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Failed to create material." };
   }
 }
 
@@ -305,7 +275,7 @@ export async function updateMaterial(
   try {
     const { supabase, organizationId } = await getOwnerContext(projectId);
 
-    const updates: Record<string, any> = {
+    const updates: Record<string, string | number | boolean | null> = {
       updated_at: new Date().toISOString(),
     };
 
@@ -323,13 +293,13 @@ export async function updateMaterial(
       .eq("organization_id", organizationId);
 
     if (error) {
-      return { success: false, error: error.message };
+      return { success: false, error: friendlyDbError(error, "Failed to update material.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/site-inventory`);
     return { success: true };
-  } catch (err: any) {
-    return { success: false, error: err.message || "Failed to update material." };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Failed to update material." };
   }
 }
 
@@ -388,7 +358,7 @@ async function executeMovement(
   });
 
   if (rpcError) {
-    return { success: false, error: rpcError.message };
+    return { success: false, error: friendlyDbError(rpcError, "Failed to record the stock movement.") };
   }
 
   if (!rpcResult?.success) {
@@ -459,6 +429,46 @@ export async function returnMaterial(
   });
 }
 
+export interface ReturnReferenceIssue {
+  id: string;
+  transaction_number: string;
+  created_at: string;
+  quantity: number;
+}
+
+/**
+ * Fetch ALL issue transactions for a single material so the Return dialog
+ * can always link against the original issue, regardless of ledger size.
+ */
+export async function getReturnReferences(
+  projectId: string,
+  materialId: string
+): Promise<{ success: boolean; references?: ReturnReferenceIssue[]; error?: string }> {
+  try {
+    const { supabase } = await getOwnerContext(projectId);
+
+    if (!materialId) {
+      return { success: true, references: [] };
+    }
+
+    const { data, error } = await supabase
+      .from("inventory_transactions")
+      .select("id, transaction_number, created_at, quantity")
+      .eq("project_id", projectId)
+      .eq("material_id", materialId)
+      .eq("transaction_type", "issued")
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      return { success: false, error: friendlyDbError(error, "Failed to load issue references.") };
+    }
+
+    return { success: true, references: data ?? [] };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Failed to load issue references." };
+  }
+}
+
 /**
  * Update stock thresholds (minimum stock level, reorder quantity, storage location)
  */
@@ -474,7 +484,7 @@ export async function updateStockThresholds(
   try {
     const { supabase, organizationId } = await getOwnerContext(projectId);
 
-    const updates: Record<string, any> = {
+    const updates: Record<string, string | number | boolean | null> = {
       updated_at: new Date().toISOString(),
     };
 
@@ -488,20 +498,25 @@ export async function updateStockThresholds(
       updates.storage_location = thresholds.storageLocation?.trim() || null;
     }
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from("site_inventory")
       .update(updates)
       .eq("project_id", projectId)
       .eq("material_id", materialId)
-      .eq("organization_id", organizationId);
+      .eq("organization_id", organizationId)
+      .select("id");
 
     if (error) {
-      return { success: false, error: error.message };
+      return { success: false, error: friendlyDbError(error, "Failed to update stock thresholds.") };
+    }
+
+    if (!data || data.length === 0) {
+      return { success: false, error: "No matching stock record was updated." };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/site-inventory`);
     return { success: true };
-  } catch (err: any) {
-    return { success: false, error: err.message || "Failed to update stock thresholds." };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Failed to update stock thresholds." };
   }
 }

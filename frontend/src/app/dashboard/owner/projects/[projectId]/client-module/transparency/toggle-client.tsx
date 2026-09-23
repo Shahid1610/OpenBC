@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { toggleVisibilitySetting } from "./actions";
 import type { VisibilityCategory } from "./types";
 
@@ -56,9 +57,7 @@ export function ToggleSwitch({ category, projectId, initialValue }: ToggleSwitch
     <div className="flex items-center justify-between rounded-lg border p-4">
       <div className="flex-1">
         <span className="text-sm font-medium">{CATEGORY_LABELS[category]}</span>
-        {error && (
-          <p className="text-xs text-red-600 dark:text-red-400 mt-0.5">{error}</p>
-        )}
+        {error && <ErrorBanner>{error}</ErrorBanner>}
         {justChanged && !error && (
           <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-0.5">Saved</p>
         )}

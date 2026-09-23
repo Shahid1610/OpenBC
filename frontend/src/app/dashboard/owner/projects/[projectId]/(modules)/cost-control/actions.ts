@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import type {
   CostControlDashboardData,
   BoqItemCostSummary,
@@ -126,7 +127,7 @@ export async function getCostControlData(projectId: string): Promise<CostControl
     .order("item_number", { ascending: true });
 
   if (itemsError) {
-    console.error("Error loading BOQ items for cost control:", itemsError);
+    throw new Error(friendlyDbError(itemsError, "Failed to load BOQ items."));
   }
 
   const boqItems: BoqItemReference[] = ((itemsData as DbBoqItemRow[]) ?? []).map((row) => ({
@@ -151,7 +152,7 @@ export async function getCostControlData(projectId: string): Promise<CostControl
     .select("boq_item_id, measured_quantity_to_date, logged_at");
 
   if (progressError) {
-    console.error("Error loading boq_item_current_progress:", progressError);
+    throw new Error(friendlyDbError(progressError, "Failed to load BOQ progress."));
   }
 
   const progressMap = new Map<string, { measured_quantity_to_date: number; logged_at: string }>();
@@ -169,7 +170,7 @@ export async function getCostControlData(projectId: string): Promise<CostControl
     .eq("project_id", projectId);
 
   if (summaryError) {
-    console.error("Error loading boq_item_cost_summary:", summaryError);
+    throw new Error(friendlyDbError(summaryError, "Failed to load BOQ cost summary."));
   }
 
   const costSummaries: BoqItemCostSummary[] = ((summaryData as DbCostSummaryRow[]) ?? []).map((row) => {
@@ -210,7 +211,7 @@ export async function getCostControlData(projectId: string): Promise<CostControl
     .order("created_at", { ascending: false });
 
   if (spendError) {
-    console.error("Error loading cost_spend_entries:", spendError);
+    throw new Error(friendlyDbError(spendError, "Failed to load spend entries."));
   }
 
   // Filter spend entries to this project in application layer to be safe
@@ -369,8 +370,7 @@ export async function recordManualSpend(
       });
 
     if (insertError) {
-      console.error("Failed to insert manual spend entry:", insertError);
-      return { success: false, error: insertError.message || "Failed to record spend entry." };
+      return { success: false, error: friendlyDbError(insertError, "Failed to record spend entry.") };
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/cost-control`);

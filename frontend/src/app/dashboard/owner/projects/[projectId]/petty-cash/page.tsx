@@ -7,29 +7,51 @@ import {
 import PettyCashTabs from "./petty-cash-tabs"
 import AddExpenseButton from "./add-expense-button"
 import ExpenseActions from "./expense-actions"
+import {
+  categories,
+  formatAmount,
+} from "./constants"
 
-const categories = [
-  {
-    value: "refreshments",
-    label: "Refreshments",
-  },
-  {
-    value: "travel",
-    label: "Travel",
-  },
-  {
-    value: "office",
-    label: "Office",
-  },
-  {
-    value: "site_supplies",
-    label: "Site Supplies",
-  },
-  {
-    value: "communication",
-    label: "Communication",
-  },
-]
+const PAGE_SIZE = 15
+
+function escapeLike(
+  value: string
+) {
+  return value.replace(
+    /[%_\\]/g,
+    "\\$&"
+  )
+}
+
+function buildPageUrl(
+  projectId: string,
+  search: string,
+  category: string,
+  toPage: number
+) {
+  const qs = new URLSearchParams()
+
+  if (search) {
+    qs.set(
+      "search",
+      search
+    )
+  }
+
+  if (category) {
+    qs.set(
+      "category",
+      category
+    )
+  }
+
+  qs.set(
+    "page",
+    String(toPage)
+  )
+
+  return `/dashboard/owner/projects/${projectId}/petty-cash?${qs.toString()}`
+}
 
 function getCategoryLabel(
   category: string
@@ -92,19 +114,6 @@ function getCategoryIcon(
   }
 }
 
-function formatAmount(
-  amount: number
-) {
-  return new Intl.NumberFormat(
-    "en-IN",
-    {
-      style: "currency",
-      currency: "INR",
-      maximumFractionDigits: 2,
-    }
-  ).format(amount)
-}
-
 type PageProps = {
   params: Promise<{
     projectId: string
@@ -113,6 +122,7 @@ type PageProps = {
   searchParams: Promise<{
     search?: string
     category?: string
+    page?: string
   }>
 }
 
@@ -134,6 +144,21 @@ export default async function PettyCashPage({
   const selectedCategory =
     queryParams.category?.trim() ||
     ""
+
+  const pageParam =
+    Number(
+      queryParams.page
+    )
+
+  const page =
+    Number.isFinite(
+      pageParam
+    ) &&
+    pageParam >= 1
+      ? Math.floor(
+          pageParam
+        )
+      : 1
 
   const supabase =
     await createClient()
@@ -212,9 +237,19 @@ export default async function PettyCashPage({
     expenseQuery =
       expenseQuery.ilike(
         "description",
-        `%${search}%`
+        `%${escapeLike(
+          search
+        )}%`
       )
   }
+
+  expenseQuery =
+    expenseQuery.range(
+      (page - 1) *
+        PAGE_SIZE,
+      page * PAGE_SIZE -
+        1
+    )
 
   const {
     data: expenses,
@@ -227,6 +262,95 @@ export default async function PettyCashPage({
       expenseError
     )
   }
+
+  // =========================================================
+  // COUNT & FILTERED TOTAL
+  // =========================================================
+
+  let amountsQuery =
+    supabase
+      .from(
+        "petty_cash_expenses"
+      )
+      .select(
+        "amount"
+      )
+      .eq(
+        "project_id",
+        projectId
+      )
+
+  if (
+    selectedCategory
+  ) {
+    amountsQuery =
+      amountsQuery.eq(
+        "category",
+        selectedCategory
+      )
+  }
+
+  if (search) {
+    amountsQuery =
+      amountsQuery.ilike(
+        "description",
+        `%${escapeLike(
+          search
+        )}%`
+      )
+  }
+
+  const {
+    data: amounts,
+  } = await amountsQuery
+
+  const reducedExpenseCount =
+    amounts?.length ?? 0
+
+  const filteredTotal =
+    amounts?.reduce(
+      (
+        total,
+        expense
+      ) =>
+        total +
+        Number(
+          expense.amount ||
+            0
+        ),
+      0
+    ) || 0
+
+  const totalPages =
+    Math.max(
+      1,
+      Math.ceil(
+        reducedExpenseCount /
+          PAGE_SIZE
+      )
+    )
+
+  const startRow =
+    reducedExpenseCount ===
+    0
+      ? 0
+      : (page - 1) *
+          PAGE_SIZE +
+          1
+
+  const endRow = Math.min(
+    page * PAGE_SIZE,
+    reducedExpenseCount
+  )
+
+  const pageQueryUrl =
+    (p: number) =>
+      buildPageUrl(
+        projectId,
+        search,
+        selectedCategory,
+        p
+      )
 
   // =========================================================
   // ALL EXPENSES FOR ANALYSIS
@@ -600,7 +724,8 @@ export default async function PettyCashPage({
           </div>
         ) : (
           !expenseError && (
-            <div className="overflow-x-auto">
+            <>
+              <div className="overflow-x-auto">
               <table className="w-full min-w-[850px] text-sm">
 
                 <thead className="border-b bg-gray-50">
@@ -643,12 +768,11 @@ export default async function PettyCashPage({
                         className="border-b last:border-b-0 hover:bg-gray-50/50"
                       >
                         <td className="px-4 py-4 font-mono text-xs text-gray-500">
-                          {String(
-                            expense.expense_number
-                          ).padStart(
-                            3,
-                            "0"
-                          )}
+                          {expense.expense_number == null
+                            ? "—"
+                            : String(
+                                expense.expense_number
+                              ).padStart(3, "0")}
                         </td>
 
                         <td className="whitespace-nowrap px-4 py-4 text-gray-600">
@@ -730,7 +854,7 @@ export default async function PettyCashPage({
 
                     <td className="px-4 py-4 text-right text-base font-bold text-gray-900">
                       {formatAmount(
-                        totalAmount
+                        filteredTotal
                       )}
                     </td>
 
@@ -739,6 +863,56 @@ export default async function PettyCashPage({
                 </tfoot>
               </table>
             </div>
+
+            {totalPages > 1 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-3 text-sm">
+                <span className="text-sm text-gray-500">
+                  Showing{" "}
+                  {startRow}–
+                  {endRow} of{" "}
+                  {reducedExpenseCount}
+                </span>
+
+                <div className="flex items-center gap-2">
+                  {page > 1 ? (
+                    <a
+                      href={pageQueryUrl(
+                        page - 1
+                      )}
+                      className="inline-flex h-10 items-center justify-center rounded-lg px-3 text-sm text-gray-500 hover:text-gray-900"
+                    >
+                      ← Prev
+                    </a>
+                  ) : (
+                    <span className="inline-flex h-10 items-center justify-center px-3 text-sm text-gray-300">
+                      ← Prev
+                    </span>
+                  )}
+
+                  <span className="text-sm text-gray-500">
+                    Page {page}{" "}
+                    of {totalPages}
+                  </span>
+
+                  {page <
+                  totalPages ? (
+                    <a
+                      href={pageQueryUrl(
+                        page + 1
+                      )}
+                      className="inline-flex h-10 items-center justify-center rounded-lg px-3 text-sm text-gray-500 hover:text-gray-900"
+                    >
+                      Next →
+                    </a>
+                  ) : (
+                    <span className="inline-flex h-10 items-center justify-center px-3 text-sm text-gray-300">
+                      Next →
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+            </>
           )
         )}
       </PettyCashTabs>

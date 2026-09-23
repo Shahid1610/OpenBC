@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import {
   IconPlus,
   IconCalculator,
@@ -47,6 +48,7 @@ export function BoqDashboard({ projectId, projectName, data }: BoqDashboardProps
   const [editingLog, setEditingLog] = useState<BoqMeasurementLog | null>(null);
 
   const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // 1. Calculate Summary Metrics
   const totalItems = data.items.length;
@@ -97,10 +99,11 @@ export function BoqDashboard({ projectId, projectName, data }: BoqDashboardProps
       return;
     }
     setActionLoading(true);
+    setActionError(null);
     try {
       const res = await deleteBoqItem(projectId, item.id);
       if (!res.success) {
-        alert(res.error || "Failed to delete BOQ item.");
+        setActionError(res.error || "Failed to delete BOQ item.");
       } else {
         startTransition(() => {
           router.refresh();
@@ -128,10 +131,11 @@ export function BoqDashboard({ projectId, projectName, data }: BoqDashboardProps
       return;
     }
     setActionLoading(true);
+    setActionError(null);
     try {
       const res = await deleteMeasurementLog(projectId, log.id);
       if (!res.success) {
-        alert(res.error || "Failed to delete measurement log.");
+        setActionError(res.error || "Failed to delete measurement log.");
       } else {
         startTransition(() => {
           router.refresh();
@@ -165,6 +169,7 @@ export function BoqDashboard({ projectId, projectName, data }: BoqDashboardProps
 
   return (
     <div className="space-y-6">
+      {actionError && <ErrorBanner>{actionError}</ErrorBanner>}
       {/* 1. Page Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>

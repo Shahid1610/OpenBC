@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 async function assertOwner() {
   const supabase = await createClient();
@@ -46,15 +47,22 @@ export async function markNotificationAsRead(
     .eq("recipient_type", "owner");
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return {
+      success: false,
+      error: friendlyDbError(
+        updateError,
+        "Failed to mark notification as read. Please try again."
+      ),
+    };
   }
 
   return { success: true };
 }
 
-export async function markAllNotificationsAsRead(
-  notificationIds: string[]
-): Promise<{ success: boolean; error?: string }> {
+export async function markAllNotificationsAsRead(): Promise<{
+  success: boolean;
+  error?: string;
+}> {
   const { supabase, user, error: authError } = await assertOwner();
   if (authError) return { success: false, error: authError };
 
@@ -62,35 +70,21 @@ export async function markAllNotificationsAsRead(
     return { success: false, error: "Not authenticated" };
   }
 
-  if (!notificationIds || notificationIds.length === 0) {
-    return { success: true };
-  }
-
-  const { data: owned } = await supabase
-    .from("notifications")
-    .select("id, read_at")
-    .in("id", notificationIds)
-    .eq("recipient_user_id", user.id)
-    .eq("recipient_type", "owner");
-
-  const ownedIds =
-    (owned ?? [])
-      .filter((n) => !n.read_at)
-      .map((n) => n.id);
-
-  if (ownedIds.length === 0) {
-    return { success: true };
-  }
-
   const { error: updateError } = await supabase
     .from("notifications")
     .update({ read_at: new Date().toISOString() })
-    .in("id", ownedIds)
     .eq("recipient_user_id", user.id)
-    .eq("recipient_type", "owner");
+    .eq("recipient_type", "owner")
+    .is("read_at", null);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return {
+      success: false,
+      error: friendlyDbError(
+        updateError,
+        "Failed to mark notifications as read. Please try again."
+      ),
+    };
   }
 
   return { success: true };

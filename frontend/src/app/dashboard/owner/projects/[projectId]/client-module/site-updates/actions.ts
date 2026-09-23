@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import { isValidTransition } from "./constants";
 
 async function assertProjectOwner(projectId: string) {
@@ -88,7 +89,7 @@ export async function createSiteUpdate(
     .single();
 
   if (insertError) {
-    return { success: false, error: insertError.message };
+    return { success: false, error: friendlyDbError(insertError, "Couldn't create the site update. Please try again.") };
   }
 
   return { success: true, site_update_id: siteUpdate.id };
@@ -150,7 +151,7 @@ export async function updateSiteUpdate(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the site update. Please try again.") };
   }
 
   return { success: true };
@@ -188,7 +189,7 @@ export async function submitSiteUpdate(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't submit the site update. Please try again.") };
   }
 
   return { success: true };
@@ -224,7 +225,7 @@ export async function toggleClientVisibility(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the visibility. Please try again.") };
   }
 
   return { success: true };

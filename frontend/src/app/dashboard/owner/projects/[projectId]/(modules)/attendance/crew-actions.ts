@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 export type CreateCrewInput = {
   companyName: string;
@@ -20,6 +21,44 @@ export type UpdateCrewInput = {
   defaultWorkScope?: string;
   status: "active" | "completed" | "terminated";
 };
+
+/**
+ * Verifies the caller is an active owner of the organization that owns the
+ * given project. Returns an error message, or null when access is granted.
+ */
+async function requireOwnerProjectAccess(
+  projectId: string,
+): Promise<string | null> {
+  const supabase = await createClient();
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return "Unauthorized.";
+
+  const { data: membership } = await supabase
+    .from("organization_members")
+    .select("organization_id, role")
+    .eq("user_id", user.id)
+    .single();
+
+  if (!membership) return "Organization membership not found.";
+  if (membership.role !== "owner") return "Only the owner can access this.";
+
+  const { data: project } = await supabase
+    .from("projects")
+    .select("id, organization_id")
+    .eq("id", projectId)
+    .single();
+
+  if (!project) return "Project not found.";
+  if (project.organization_id !== membership.organization_id) {
+    return "You do not have access to this project.";
+  }
+
+  return null;
+}
 
 export async function createContractorCrew(
   projectId: string,
@@ -151,7 +190,7 @@ export async function createContractorCrew(
 
     return {
       success: false,
-      error: insertError.message,
+      error: friendlyDbError(insertError, "Failed to create contractor crew."),
     };
   }
 
@@ -258,7 +297,7 @@ export async function updateContractorCrew(
     }
     return {
       success: false,
-      error: updateError.message,
+      error: friendlyDbError(updateError, "Failed to update contractor crew."),
     };
   }
 
@@ -285,12 +324,10 @@ export async function getCrewAttendance(
 ) {
   const supabase = await createClient();
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const accessError = await requireOwnerProjectAccess(projectId);
 
-  if (!user) {
-    return { success: false, error: "Unauthorized." };
+  if (accessError) {
+    return { success: false, error: accessError };
   }
 
   // Query active crew assignments from contractor_crew_project_assignments as well as contractor_crews
@@ -326,7 +363,7 @@ export async function getCrewAttendance(
     .eq("attendance_date", attendanceDate);
 
   if (attError) {
-    return { success: false, error: attError.message };
+    return { success: false, error: friendlyDbError(attError, "Failed to load crew attendance.") };
   }
 
   return {
@@ -417,7 +454,7 @@ export async function saveCrewAttendance(
         .eq("id", existing.id);
 
       if (updateError) {
-        return { success: false, error: updateError.message };
+        return { success: false, error: friendlyDbError(updateError, "Failed to update crew attendance.") };
       }
     } else {
       const { error: insertError } = await supabase
@@ -434,7 +471,7 @@ export async function saveCrewAttendance(
         });
 
       if (insertError) {
-        return { success: false, error: insertError.message };
+        return { success: false, error: friendlyDbError(insertError, "Failed to save crew attendance.") };
       }
     }
   }
@@ -466,12 +503,10 @@ export async function getMonthlyCrewAttendance(
 ) {
   const supabase = await createClient();
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const accessError = await requireOwnerProjectAccess(projectId);
 
-  if (!user) {
-    return { success: false, error: "Unauthorized." };
+  if (accessError) {
+    return { success: false, error: accessError };
   }
 
   if (!Number.isInteger(year) || year < 2000 || year > 2100) {
@@ -499,7 +534,7 @@ export async function getMonthlyCrewAttendance(
     .order("company_name", { ascending: true });
 
   if (crewsError) {
-    return { success: false, error: crewsError.message };
+    return { success: false, error: friendlyDbError(crewsError, "Failed to load contractor crews.") };
   }
 
   const crewIds = (crews ?? []).map((c) => c.id);
@@ -527,7 +562,7 @@ export async function getMonthlyCrewAttendance(
     .lte("attendance_date", endDate);
 
   if (attError) {
-    return { success: false, error: attError.message };
+    return { success: false, error: friendlyDbError(attError, "Failed to load crew attendance.") };
   }
 
   const recordsByCrew = new Map<string, Map<number, number>>();

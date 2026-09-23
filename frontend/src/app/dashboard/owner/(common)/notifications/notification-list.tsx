@@ -2,8 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Pagination } from "@/components/ui/pagination";
 import {
   getNotificationMeta,
   formatDateTime,
@@ -32,19 +35,26 @@ export interface NotificationItem {
 interface NotificationListProps {
   initialNotifications: NotificationItem[];
   projectNames: Record<string, string>;
+  page: number;
+  totalPages: number;
+  unreadTotal: number;
 }
 
 export function NotificationList({
   initialNotifications,
   projectNames,
+  page,
+  totalPages,
+  unreadTotal,
 }: NotificationListProps) {
   const [notifications, setNotifications] = useState<NotificationItem[]>(
     initialNotifications
   );
   const [error, setError] = useState<string | null>(null);
+  const router = useRouter();
 
   const unread = notifications.filter((n) => !n.read_at);
-  const unreadCount = unread.length;
+  const unreadOnPage = unread.length;
 
   function notificationHref(notification: NotificationItem): string {
     if (!notification.project_id) return "/dashboard/owner";
@@ -73,22 +83,27 @@ export function NotificationList({
   }
 
   async function handleMarkAllRead() {
-    const ids = unread.map((n) => n.id);
-    if (ids.length === 0) return;
+    if (unreadOnPage === 0) return;
 
     const prev = notifications;
     const now = new Date().toISOString();
+    const ids = unread.map((n) => n.id);
     setNotifications((list) =>
       list.map((n) => (ids.includes(n.id) ? { ...n, read_at: now } : n))
     );
     setError(null);
 
-    const result = await markAllNotificationsAsRead(ids);
+    const result = await markAllNotificationsAsRead();
 
     if (!result.success) {
       setNotifications(prev);
       setError(result.error ?? "Failed to mark notifications as read");
     }
+  }
+
+  function pageHref(toPage: number): string {
+    if (toPage <= 1) return "/dashboard/owner/notifications";
+    return `/dashboard/owner/notifications?page=${toPage}`;
   }
 
   return (
@@ -97,20 +112,18 @@ export function NotificationList({
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <h2 className="text-2xl font-bold">Notifications</h2>
-          {unreadCount > 0 && (
-            <Badge variant="secondary">{unreadCount} unread</Badge>
+          {unreadTotal > 0 && (
+            <Badge variant="secondary">{unreadTotal} unread</Badge>
           )}
         </div>
-        {unreadCount > 0 && (
+        {unreadOnPage > 0 && (
           <Button variant="outline" size="sm" onClick={handleMarkAllRead}>
             Mark all as read
           </Button>
         )}
       </div>
 
-      {error && (
-        <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-      )}
+      {error && <ErrorBanner>{error}</ErrorBanner>}
 
       {/* List */}
       {notifications.length === 0 ? (
@@ -200,6 +213,14 @@ export function NotificationList({
             );
           })}
         </div>
+      )}
+
+      {totalPages > 1 && (
+        <Pagination
+          page={page}
+          totalPages={totalPages}
+          onPageChange={(toPage) => router.push(pageHref(toPage))}
+        />
       )}
     </div>
   );

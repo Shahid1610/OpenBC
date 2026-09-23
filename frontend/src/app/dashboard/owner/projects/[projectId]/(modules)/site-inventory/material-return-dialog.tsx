@@ -1,14 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { returnMaterial } from "./actions";
+import { returnMaterial, getReturnReferences, type ReturnReferenceIssue } from "./actions";
 import type {
   Material,
   RecipientCrew,
   RecipientWorker,
-  InventoryTransaction,
 } from "./types";
 
 export function MaterialReturnDialog({
@@ -16,7 +15,6 @@ export function MaterialReturnDialog({
   materials,
   crews,
   workers,
-  transactions,
   open,
   onOpenChange,
   onSuccess,
@@ -25,7 +23,6 @@ export function MaterialReturnDialog({
   materials: Material[];
   crews: RecipientCrew[];
   workers: RecipientWorker[];
-  transactions: InventoryTransaction[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSuccess?: () => void;
@@ -41,6 +38,33 @@ export function MaterialReturnDialog({
   const [notes, setNotes] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [issueReferences, setIssueReferences] = useState<ReturnReferenceIssue[]>([]);
+
+  const targetMaterialId = materialId || activeMaterials[0]?.id || "";
+
+  useEffect(() => {
+    if (!open || !targetMaterialId) {
+      return;
+    }
+
+    let cancelled = false;
+    getReturnReferences(projectId, targetMaterialId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.success && res.references) {
+          setIssueReferences(res.references);
+        } else {
+          setIssueReferences([]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setIssueReferences([]);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, projectId, targetMaterialId]);
 
   if (!open) return null;
 
@@ -50,18 +74,12 @@ export function MaterialReturnDialog({
     }
   }
 
-  const selectedMaterial = activeMaterials.find((m) => m.id === (materialId || activeMaterials[0]?.id));
-
-  // Filter issue transactions for the selected material to offer as reference
-  const relevantIssues = transactions.filter(
-    (t) => t.transaction_type === "issued" && t.material_id === (materialId || activeMaterials[0]?.id)
-  );
+  const selectedMaterial = activeMaterials.find((m) => m.id === targetMaterialId);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
 
-    const targetMaterialId = materialId || activeMaterials[0]?.id;
     if (!targetMaterialId) {
       setError("Please select a material.");
       return;
@@ -96,8 +114,8 @@ export function MaterialReturnDialog({
       if (onSuccess) {
         onSuccess();
       }
-    } catch (err: any) {
-      setError(err.message || "An unexpected error occurred.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "An unexpected error occurred.");
     } finally {
       setIsSubmitting(false);
     }
@@ -138,7 +156,7 @@ export function MaterialReturnDialog({
               Select Material <span className="text-red-500">*</span>
             </label>
             <select
-              value={materialId || activeMaterials[0]?.id}
+              value={targetMaterialId}
               onChange={(e) => {
                 setMaterialId(e.target.value);
                 setOriginalTxnId("");
@@ -237,7 +255,7 @@ export function MaterialReturnDialog({
           </div>
 
           {/* Original Issue Reference */}
-          {relevantIssues.length > 0 && (
+          {issueReferences.length > 0 && (
             <div className="border-t pt-3 dark:border-zinc-800">
               <label className="block text-xs font-medium mb-1 text-foreground">
                 Reference Original Issue Transaction (Optional)
@@ -248,7 +266,7 @@ export function MaterialReturnDialog({
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-xs shadow-sm"
               >
                 <option value="">-- No specific transaction reference --</option>
-                {relevantIssues.map((t) => (
+                {issueReferences.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.transaction_number} ({new Date(t.created_at).toLocaleDateString()}) — {t.quantity} issued
                   </option>
