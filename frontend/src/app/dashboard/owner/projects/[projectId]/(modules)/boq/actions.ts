@@ -278,7 +278,52 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
 
   const materials: BoqMaterial[] = (materialsData as BoqMaterial[]) ?? [];
 
-  /* 6b. Inventory materials = catalog subset that actually appears in this
+  /* 6b. Effective inventory price — the "Link inventory material" rate must
+   *     match what the Inventory module shows. Master standard_unit_cost is
+   *     authoritative; when absent (often NULL for real materials), fall back
+   *     to the project's weighted-average RECEIVED unit cost — exactly the
+   *     ledger value Inventory prices stock at — so every linked material
+   *     carries a real rate instead of a blank/uncertain one. */
+  const { data: priceTxRows } = await supabase
+    .from("inventory_transactions")
+    .select("material_id, quantity, unit_cost")
+    .eq("project_id", projectId)
+    .eq("transaction_type", "received");
+
+  const receivedValueByMaterial = new Map<string, number>();
+  const receivedQtyByMaterial = new Map<string, number>();
+  for (const r of ((priceTxRows ?? []) as Array<{
+    material_id: string | null;
+    quantity: number | null;
+    unit_cost: number | null;
+  }>)) {
+    if (!r.material_id) continue;
+    const qty = Number(r.quantity ?? 0);
+    const cost = r.unit_cost != null ? Number(r.unit_cost) : 0;
+    if (qty <= 0) continue;
+    receivedQtyByMaterial.set(
+      r.material_id,
+      (receivedQtyByMaterial.get(r.material_id) ?? 0) + qty
+    );
+    if (cost > 0) {
+      receivedValueByMaterial.set(
+        r.material_id,
+        (receivedValueByMaterial.get(r.material_id) ?? 0) + qty * cost
+      );
+    }
+  }
+
+  const effectiveInventoryPrice = (
+    matId: string,
+    std: number | null
+  ): number | null => {
+    if (std != null) return std;
+    const qty = receivedQtyByMaterial.get(matId) ?? 0;
+    const value = receivedValueByMaterial.get(matId) ?? 0;
+    return qty > 0 && value > 0 ? value / qty : null;
+  };
+
+  /* 6c. Inventory materials = catalog subset that actually appears in this
    *     project's site_inventory (i.e. "materials on the inventory module").
    *     The link-material picker limits choices to these; the full catalog
    *     (materials) stays available for the unit dropdown. */
@@ -292,9 +337,12 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
       (r) => r.material_id
     )
   );
-  const inventoryMaterials = materials.filter((m) =>
-    stockMaterialIds.has(m.id)
-  );
+  const inventoryMaterials: BoqMaterial[] = materials
+    .filter((m) => stockMaterialIds.has(m.id))
+    .map((m) => ({
+      ...m,
+      standard_unit_cost: effectiveInventoryPrice(m.id, m.standard_unit_cost),
+    }));
 
   /* 7. Source estimate reference — live schema has no estimate_items /
    *    source_estimate_item_id; the estimate that produced this project is
@@ -642,6 +690,33 @@ export async function deleteBoqItem(
       };
     }
 
+    /* Guard: a line that has consumed stock cannot simply vanish. Its capture
+       applications (and the issued inventory transactions that paid for the
+       material) would be cascade-deleted while the stock stays consumed —
+       Inventory and BOQ would silently diverge and allow double stock-outs. */
+    const { data: appRows } = await supabase
+      .from("boq_capture_applications")
+      .select("id")
+      .eq("boq_item_id", boqItemId);
+
+    const { data: logRows } = await supabase
+      .from("boq_measurement_logs")
+      .select("id, note")
+      .eq("boq_item_id", boqItemId);
+
+    const stockLinkedCount =
+      (appRows?.length ?? 0) +
+      (logRows ?? []).filter((l) =>
+        l.note?.startsWith("Inventory issue (")
+      ).length;
+
+    if (stockLinkedCount > 0) {
+      return {
+        success: false,
+        error: `Cannot delete: this line is linked to ${stockLinkedCount} inventory movement(s) that consumed stock. Undo them first — undo any stock applications on the Stock Receipts card, and return linked issues in Site Inventory — then delete the item.`,
+      };
+    }
+
     const { error: deleteError } = await supabase
       .from("boq_items")
       .delete()
@@ -763,7 +838,7 @@ export async function updateMeasurementLog(
     /* Verify ownership: logged_by === user OR owner override */
     const { data: log } = await supabase
       .from("boq_measurement_logs")
-      .select("logged_by")
+      .select("logged_by, note")
       .eq("id", logId)
       .maybeSingle();
 
@@ -776,6 +851,14 @@ export async function updateMeasurementLog(
         success: false,
         error: "You can only edit your own log entries.",
       };
+    }
+
+    /* Stock-link guard: rewriting this entry would reset BOQ progress while
+       the inventory movement that created it stays in the ledger — inventory
+       and BOQ would silently diverge. */
+    const stockLinkError = await stockLinkErrorMessage(supabase, logId, log.note);
+    if (stockLinkError) {
+      return { success: false, error: stockLinkError };
     }
 
     const updates: Record<string, unknown> = {};
@@ -819,7 +902,7 @@ export async function deleteMeasurementLog(
 
     const { data: log } = await supabase
       .from("boq_measurement_logs")
-      .select("logged_by")
+      .select("logged_by, note")
       .eq("id", logId)
       .maybeSingle();
 
@@ -832,6 +915,16 @@ export async function deleteMeasurementLog(
         success: false,
         error: "You can only delete your own log entries.",
       };
+    }
+
+    /* Stock-link guard: deleting this entry drops the BOQ record while the
+       inventory movement that created it stays in the ledger. For capture
+       applications the FK ON DELETE CASCADE would also silently delete the
+       application, reopening the receipt as "pending" and letting its stock be
+       double-consumed — inventory and BOQ must never diverge this way. */
+    const stockLinkError = await stockLinkErrorMessage(supabase, logId, log.note);
+    if (stockLinkError) {
+      return { success: false, error: stockLinkError };
     }
 
     const { error: deleteError } = await supabase
@@ -851,6 +944,53 @@ export async function deleteMeasurementLog(
       err instanceof Error ? err.message : "Failed to delete measurement log.";
     return { success: false, error: message };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Stock-link guard for measurement-log edit/delete ("no data loss"   */
+/*  contract):                                                         */
+/*    1. A log referenced by a capture application — the FK ON DELETE  */
+/*       CASCADE (20260918040000) silently deletes the application,    */
+/*       reopening the receipt as pending so its stock could be applied */
+/*       twice.                                                        */
+/*    2. A log created by Issue Stock (note "Inventory issue (... )") — */
+/*       the issued movement stays in the ledger unless a compensating  */
+/*       'returned' transaction already linked to it exists.            */
+/*  Returns an error message when the operation must be blocked.       */
+/* ------------------------------------------------------------------ */
+
+type ClientLike = Awaited<ReturnType<typeof createClient>>;
+
+async function stockLinkErrorMessage(
+  supabase: ClientLike,
+  logId: string,
+  note: string | null
+): Promise<string | null> {
+  if (!note?.startsWith("Inventory issue (")) {
+    const { data: linkedApp } = await supabase
+      .from("boq_capture_applications")
+      .select("id")
+      .eq("measurement_log_id", logId)
+      .maybeSingle();
+    if (linkedApp) {
+      return "This entry is tied to a stock receipt application and cannot be edited or deleted directly — use Undo on the Stock Receipts card instead, which reverses the stock movement first.";
+    }
+    return null;
+  }
+
+  /* Manual Issue Stock log: blocked unless the issued movement was already
+     compensated by a 'returned' transaction linked back to it. */
+  const txnId = /^Inventory issue \(([^)]+)\)/.exec(note)?.[1] ?? null;
+  if (txnId && txnId !== "STK") {
+    const { data: returned } = await supabase
+      .from("inventory_transactions")
+      .select("id")
+      .eq("transaction_type", "returned")
+      .eq("original_transaction_id", txnId)
+      .maybeSingle();
+    if (returned) return null;
+  }
+  return "This entry was created by an inventory issue that is still consuming stock; editing or deleting it here would leave Inventory and the BOQ out of sync. Return the stock in Site Inventory → Return Stock first, then retry.";
 }
 
 /* ------------------------------------------------------------------ */
@@ -924,7 +1064,9 @@ export async function applyMaterialCapture(
 
     const { data: item } = await supabase
       .from("boq_items")
-      .select("id, item_type, material_id, agreed_quantity")
+      .select(
+        "id, item_type, material_id, agreed_quantity, unit, material:materials(unit_of_measure)"
+      )
       .eq("id", boqItemId)
       .eq("project_id", projectId)
       .single();
@@ -947,6 +1089,24 @@ export async function applyMaterialCapture(
       return {
         success: false,
         error: "The BOQ line item must use the received material.",
+      };
+    }
+
+    /* Unit guard: the agreed/remaining quantity on the line is in the line's
+       OWN unit, while the capture quantity is in the material's unit. Applying
+       across a unit mismatch would measure the line in the wrong unit. */
+    const rawMaterial = item.material as
+      | { unit_of_measure?: string }
+      | { unit_of_measure?: string }[]
+      | null;
+    const materialUnit = Array.isArray(rawMaterial)
+      ? rawMaterial[0]?.unit_of_measure ?? null
+      : rawMaterial?.unit_of_measure ?? null;
+    const lineUnit = (item.unit as string | null) ?? materialUnit;
+    if (materialUnit && lineUnit && lineUnit !== materialUnit) {
+      return {
+        success: false,
+        error: `The BOQ line's unit ("${lineUnit}") differs from the material's unit ("${materialUnit}"). Set the line's unit to match the material before applying stock to it.`,
       };
     }
 
@@ -1042,8 +1202,16 @@ export async function applyMaterialCapture(
         .delete()
         .eq("id", logData.id);
 
-      if (issuedTxnId) {
-        await supabase.rpc("process_inventory_movement", {
+      if (!issuedTxnId) {
+        return {
+          success: false,
+          error: `Stock was applied to the BOQ but the application record failed (${appInsertError.message}) and there is no issued transaction id to reverse. Inventory and BOQ are now out of sync — reconcile before continuing.`,
+        };
+      }
+
+      const { error: reverseError } = await supabase.rpc(
+        "process_inventory_movement",
+        {
           p_organization_id: organizationId,
           p_project_id: projectId,
           p_material_id: capture.material_id,
@@ -1051,7 +1219,13 @@ export async function applyMaterialCapture(
           p_quantity: toApply,
           p_notes: "Compensated failed BOQ apply",
           p_original_transaction_id: issuedTxnId,
-        });
+        }
+      );
+      if (reverseError) {
+        return {
+          success: false,
+          error: `Stock was applied to the BOQ (transaction ${issuedTxnId}) but the application record failed (${appInsertError.message}) AND the automatic reversal also failed (${reverseError.message}). Inventory and BOQ are now out of sync — reconcile before continuing.`,
+        };
       }
 
       return { success: false, error: appInsertError.message };

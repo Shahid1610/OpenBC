@@ -58,6 +58,19 @@ export interface InventorySummary {
   returns: number;
 }
 
+/* A BOQ "Material used" line an inventory issue can be applied to. Kept in
+   the inventory data so Issue Stock can optionally reflect on the BOQ. */
+export interface BoqMaterialLineOption {
+  id: string;
+  itemNumber: number | null;
+  description: string;
+  materialId: string;
+  unit: string;
+  agreedQuantity: number;
+  measuredQuantity: number;
+  remainingQuantity: number;
+}
+
 export interface SiteInventoryData {
   materials: InventoryMaterial[];
   stockItems: StockItem[];
@@ -65,4 +78,5 @@ export interface SiteInventoryData {
   grnDeliveries: GrnDeliveryRow[];
   history: TransactionHistoryRow[];
   summary: InventorySummary;
+  boqMaterialLines: BoqMaterialLineOption[];
 }

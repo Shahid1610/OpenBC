@@ -507,6 +507,7 @@ export function InventoryDashboard({
         projectId={projectId}
         materials={data.materials}
         stockItems={data.stockItems}
+        boqMaterialLines={data.boqMaterialLines}
       />
       {/* ReturnStockDialog — pending full proof plan
       <ReturnStockDialog

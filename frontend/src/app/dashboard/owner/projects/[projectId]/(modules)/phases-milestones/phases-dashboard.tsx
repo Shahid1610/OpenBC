@@ -1,6 +1,5 @@
 "use client";
 
-import { createPortal } from "react-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -17,7 +16,6 @@ import {
   IconPencil,
   IconTrash,
   IconX,
-  IconCircleOff,
 } from "@tabler/icons-react";
 import type {
   MilestoneRow,
@@ -27,8 +25,6 @@ import type {
 import {
   updateMilestoneDates,
   updateManualMilestoneProgress,
-  completeBoqMilestone,
-  reopenMilestone,
 } from "./actions";
 import { updateMeasurementLog, deleteMeasurementLog } from "../boq/actions";
 import { ManualMilestoneDialog } from "./manual-milestone-dialog";
@@ -307,9 +303,8 @@ function analyzeSchedule(m: MilestoneRow): ScheduleVerdict {
   }
 
   /* Completed first — nothing to forecast for a done milestone.  Completion
-     is now decided by an explicit status (exact threshold in the DB trigger,
-     or the owner marking an over-run milestone complete), never by progress
-     merely reaching 100. */
+     is decided by the DB trigger (status flips to completed when measured
+     exactly equals agreed), never by progress merely reaching 100. */
   if (m.status === "completed") {
     return { health: "complete", badge: "Completed", variance: null, forecast: null, ...emerald };
   }
@@ -1034,39 +1029,6 @@ function MilestoneRowBody({
     setTip(null);
   }
 
-  /* Mark an over-run BOQ milestone done once the agreed quantity is reached. */
-  const router = useRouter();
-  const [completing, setCompleting] = useState(false);
-  const [reopening, setReopening] = useState(false);
-
-  async function handleMarkComplete() {
-    setCompleting(true);
-    const result = await completeBoqMilestone(projectId, m.id);
-    setCompleting(false);
-    if (result.success) {
-      router.refresh();
-    } else {
-      console.error(result.error);
-    }
-  }
-
-  /* Undo a mistaken completion — back to in_progress, completion date cleared. */
-  const [confirmReopen, setConfirmReopen] = useState(false);
-  const [reopenError, setReopenError] = useState<string | null>(null);
-
-  async function handleReopen() {
-    setReopening(true);
-    setReopenError(null);
-    const result = await reopenMilestone(projectId, m.id);
-    setReopening(false);
-    if (result.success) {
-      setConfirmReopen(false);
-      router.refresh();
-    } else {
-      setReopenError(result.error ?? "Failed to reopen milestone.");
-    }
-  }
-
   const color = phaseColor(m.phaseSequence);
   const verdict = analyzeSchedule(effectiveM);
   /* Past the target (or past end) and not complete → light-red row.
@@ -1281,25 +1243,6 @@ function MilestoneRowBody({
         {/* Log work */}
         <td className="px-5 py-3">
           <div className="flex items-center justify-end gap-1.5">
-            {m.source === "boq" &&
-              m.status !== "completed" &&
-              m.progress >= 100 &&
-              canUpdateProgress && (
-                <button
-                  type="button"
-                  onClick={handleMarkComplete}
-                  disabled={completing}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                  title="Declare this work finished (used after the agreed quantity is reached or over-run)"
-                >
-                  {completing ? (
-                    <IconLoader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <IconCheck className="h-3.5 w-3.5" />
-                  )}
-                  Complete
-                </button>
-              )}
             {m.source === "boq" && m.boq_item_id && (
               <a
                 href={`/dashboard/owner/projects/${projectId}/boq?logItem=${m.boq_item_id}`}
@@ -1321,33 +1264,6 @@ function MilestoneRowBody({
                 />
               </div>
             )}
-            {m.status === "completed" && canUpdateProgress && (
-              <button
-                type="button"
-                onClick={() => setConfirmReopen(true)}
-                disabled={reopening}
-                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 transition hover:bg-amber-100 disabled:opacity-50 dark:border-amber-600/50 dark:bg-amber-900/20 dark:text-amber-300 dark:hover:bg-amber-900/30"
-                title="Mark as not completed (undo a mistaken completion)"
-              >
-                {reopening ? (
-                  <IconLoader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <IconCircleOff className="h-3.5 w-3.5" />
-                )}
-                Not completed
-              </button>
-            )}
-            {confirmReopen &&
-              createPortal(
-                <ReopenConfirmDialog
-                  milestoneName={m.name}
-                  saving={reopening}
-                  error={reopenError}
-                  onCancel={() => setConfirmReopen(false)}
-                  onConfirm={handleReopen}
-                />,
-                document.body
-              )}
             <button
               type="button"
               onClick={onToggleHistory}
@@ -1487,74 +1403,6 @@ function MilestoneOvertimeBlock({
             </div>
           );
         })}
-      </div>
-    </div>
-  );
-}
-
-function ReopenConfirmDialog({
-  milestoneName,
-  saving,
-  error,
-  onCancel,
-  onConfirm,
-}: {
-  milestoneName: string;
-  saving: boolean;
-  error: string | null;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl dark:bg-zinc-900">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="font-semibold">Mark as not completed</h3>
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={saving}
-            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50 dark:hover:bg-zinc-800"
-          >
-            <IconX className="h-4 w-4" />
-          </button>
-        </div>
-        <p className="text-sm text-muted-foreground">
-          Reopen{" "}
-          <span className="font-medium text-slate-700 dark:text-zinc-200">
-            “{milestoneName}”
-          </span>
-          ? It moves back to{" "}
-          <span className="font-medium text-slate-700 dark:text-zinc-200">
-            In progress
-          </span>{" "}
-          and its completed date is cleared. Progress and measurements are
-          left as they are.
-        </p>
-        {error && <p className="mt-2 text-xs text-red-500">{error}</p>}
-        <div className="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={saving}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={onConfirm}
-            disabled={saving}
-            className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-sm font-medium text-white transition hover:bg-amber-700 disabled:opacity-50"
-          >
-            {saving ? (
-              <IconLoader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <IconCircleOff className="h-4 w-4" />
-            )}
-            Not completed
-          </button>
-        </div>
       </div>
     </div>
   );
