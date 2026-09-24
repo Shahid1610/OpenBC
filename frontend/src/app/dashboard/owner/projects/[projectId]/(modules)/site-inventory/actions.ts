@@ -13,6 +13,7 @@ import type {
   GrnDeliveryRow,
   TransactionHistoryRow,
   InventorySummary,
+  BoqMaterialLineOption,
 } from "./types";
 
 type ProjectContext = {
@@ -108,7 +109,20 @@ type RawHistoryRow = {
   balance_after: number | null;
   reference_number: string | null;
   notes: string | null;
-  material: { unit_of_measure: string } | null;
+  material: {
+    unit_of_measure: string;
+    standard_unit_cost: number | null;
+  } | null;
+};
+
+type RawBoqLineRow = {
+  id: string;
+  item_number: number | null;
+  description: string | null;
+  material_id: string | null;
+  unit: string | null;
+  agreed_quantity: number | null;
+  material: { name: string; unit_of_measure: string } | null;
 };
 
 function formatDate(value: string | null): string {
@@ -175,6 +189,46 @@ export async function getSiteInventoryData(
     if (!lastDeliveryByMaterial.has(txn.material_id)) {
       lastDeliveryByMaterial.set(txn.material_id, txn);
     }
+  }
+
+  // Weighted-average RECEIVED unit cost per material — the ledger price used
+  // when a material has no master standard_unit_cost, so the Price/Unit shown
+  // here always equals the rate the BOQ "Link inventory material" locks to.
+  const receivedValueByMaterial = new Map<string, number>();
+  const receivedQtyByMaterial = new Map<string, number>();
+  for (const txn of receivedRows ?? []) {
+    const qty = Number(txn.quantity ?? 0);
+    const cost = txn.unit_cost != null ? Number(txn.unit_cost) : 0;
+    if (qty <= 0) continue;
+    receivedQtyByMaterial.set(
+      txn.material_id,
+      (receivedQtyByMaterial.get(txn.material_id) ?? 0) + qty
+    );
+    if (cost > 0) {
+      receivedValueByMaterial.set(
+        txn.material_id,
+        (receivedValueByMaterial.get(txn.material_id) ?? 0) + qty * cost
+      );
+    }
+  }
+
+  const receivedAvgByMaterial = new Map<string, number>();
+  for (const [matId, qty] of receivedQtyByMaterial) {
+    const value = receivedValueByMaterial.get(matId) ?? 0;
+    if (qty > 0 && value > 0) {
+      receivedAvgByMaterial.set(matId, value / qty);
+    }
+  }
+
+  /* Single effective price per material — standard_unit_cost wins, else the
+     received weighted average. Both modules (Inventory Price/Unit and BOQ
+     linked-material rate) read this same number. */
+  const effectivePriceByMaterial = new Map<string, number | null>();
+  for (const m of materials) {
+    effectivePriceByMaterial.set(
+      m.id,
+      m.standardUnitCost ?? receivedAvgByMaterial.get(m.id) ?? null
+    );
   }
 
   // 4. Return movements
@@ -250,7 +304,7 @@ export async function getSiteInventoryData(
     .select(`
       id, material_id, created_at, transaction_type, quantity,
       unit_cost, total_cost, balance_after, reference_number, notes,
-      material:materials(unit_of_measure)
+      material:materials(unit_of_measure, standard_unit_cost)
     `)
     .eq("project_id", projectId)
     .order("created_at", { ascending: false });
@@ -263,7 +317,11 @@ export async function getSiteInventoryData(
     date: formatDate(row.created_at),
     type: row.transaction_type,
     quantity: Number(row.quantity),
-    unitCost: row.unit_cost == null ? null : Number(row.unit_cost),
+    unitCost: (() => {
+      const eff = effectivePriceByMaterial.get(row.material_id);
+      if (eff != null) return eff;
+      return row.unit_cost == null ? null : Number(row.unit_cost);
+    })(),
     unit: row.material?.unit_of_measure ?? "",
     balanceAfter: Number(row.balance_after),
     referenceNumber: row.reference_number ?? null,
@@ -334,7 +392,66 @@ export async function getSiteInventoryData(
     };
   });
 
-  // 8. Summary cards (live counts, recomputed on every load)
+  // 8. BOQ material lines (optional issue target) — Material-used BOQ lines
+  //     for this project. "Remaining" = agreed − measured, so the Issue dialog
+  //     can only offer lines that still have allowance left.
+  const { data: boqItemRows } = await supabase
+    .from("boq_items")
+    .select(
+      `id, item_number, description, material_id, unit, agreed_quantity,
+       material:materials(name, unit_of_measure)`
+    )
+    .eq("project_id", projectId)
+    .eq("item_type", "material")
+    .not("material_id", "is", null);
+
+  const { data: measuredRows } = await supabase
+    .from("boq_item_current_progress")
+    .select("boq_item_id, measured_quantity");
+
+  const measuredByItem = new Map<string, number>();
+  for (const row of (measuredRows ?? []) as {
+    boq_item_id: string | null;
+    measured_quantity: number | null;
+  }[]) {
+    if (row.boq_item_id) {
+      measuredByItem.set(row.boq_item_id, Number(row.measured_quantity ?? 0));
+    }
+  }
+
+  const boqMaterialLines: BoqMaterialLineOption[] = (
+    (boqItemRows ?? []) as unknown as RawBoqLineRow[]
+  )
+    .map((row) => {
+      const agreed = Number(row.agreed_quantity ?? 0);
+      const measured = measuredByItem.get(row.id) ?? 0;
+      const remaining = agreed - measured;
+      /* "Remaining" is recorded in the BOQ line's OWN unit (agreed_quantity is
+         entered on the line), but the issue quantity is in the material's unit.
+         Only offer lines whose unit matches the material's — otherwise the
+         quantity would be compared against / logged in the wrong unit. */
+      const lineUnit = row.unit?.trim() || (row.material?.unit_of_measure ?? "");
+      const materialUnit = row.material?.unit_of_measure ?? "";
+      if (
+        !(remaining > 0) ||
+        !row.material_id ||
+        (materialUnit && lineUnit !== materialUnit)
+      )
+        return null;
+      return {
+        id: row.id,
+        itemNumber: row.item_number,
+        description: row.description ?? "Unknown",
+        materialId: row.material_id,
+        unit: lineUnit,
+        agreedQuantity: agreed,
+        measuredQuantity: measured,
+        remainingQuantity: remaining,
+      };
+    })
+    .filter((x): x is BoqMaterialLineOption => x !== null);
+
+  // 9. Summary cards (live counts, recomputed on every load)
   const summary: InventorySummary = {
     materialsTracked: stockItems.length,
     lowStock: stockItems.filter(
@@ -352,6 +469,7 @@ export async function getSiteInventoryData(
     grnDeliveries,
     history,
     summary,
+    boqMaterialLines,
   };
 }
 
@@ -405,10 +523,67 @@ export async function addStockAction(
 
 export async function issueStockAction(
   projectId: string,
-  input: MovementInput & { purpose: string }
+  input: MovementInput & { purpose: string; boqItemId?: string | null }
 ) {
   const { organizationId } = await requireProjectContext(projectId);
   const supabase = await createClient();
+
+  // Optional BOQ linkage: when an issue is applied to a "Material used" line,
+  // validate against the line's remaining allowance BEFORE moving stock, so a
+  // stock-out can never happen without the BOQ recording it too.
+  if (input.boqItemId) {
+    const { data: boqItem, error: itemError } = await supabase
+      .from("boq_items")
+      .select(
+        "id, project_id, item_type, material_id, agreed_quantity, unit, description, material:materials(unit_of_measure)"
+      )
+      .eq("id", input.boqItemId)
+      .eq("project_id", projectId)
+      .maybeSingle();
+
+    if (itemError || !boqItem) {
+      throw new Error("Linked BOQ line was not found in this project.");
+    }
+    if (boqItem.item_type !== "material") {
+      throw new Error("Only 'Material used' BOQ lines can receive an issue.");
+    }
+    if (boqItem.material_id !== input.materialId) {
+      throw new Error(
+        "The linked BOQ line uses a different material — pick a matching line."
+      );
+    }
+
+    /* Unit guard: "remaining" on the line is in the line's OWN unit, while the
+       issue quantity is in the material's unit. If they differ this issue would
+       be measured/logged in the wrong unit — refuse it. */
+    const rawMaterial = boqItem.material as
+      | { unit_of_measure?: string }
+      | { unit_of_measure?: string }[]
+      | null;
+    const materialUnit = Array.isArray(rawMaterial)
+      ? rawMaterial[0]?.unit_of_measure ?? null
+      : rawMaterial?.unit_of_measure ?? null;
+    const lineUnit = (boqItem.unit as string | null) ?? materialUnit;
+    if (materialUnit && lineUnit && lineUnit !== materialUnit) {
+      throw new Error(
+        `The BOQ line's unit ("${lineUnit}") differs from the material's unit ("${materialUnit}"). Set the line's unit to match the material before linking issues to it.`
+      );
+    }
+
+    const { data: progress } = await supabase
+      .from("boq_item_current_progress")
+      .select("measured_quantity")
+      .eq("boq_item_id", input.boqItemId)
+      .maybeSingle();
+    const measured = Number(progress?.measured_quantity ?? 0);
+    const agreed = Number(boqItem.agreed_quantity ?? 0);
+    const remaining = agreed - measured;
+    if (!(input.quantity <= remaining)) {
+      throw new Error(
+        `Issuing ${input.quantity} would exceed the remaining ${remaining} allowed on "Material used" line "${boqItem.description}". Reduce the quantity or leave the BOQ link blank.`
+      );
+    }
+  }
 
   // Purpose maps to p_notes. There is no "issued to" field in the UI
   // (screenshot 3), so p_issued_to_name stays NULL (documented decision §6).
@@ -423,6 +598,59 @@ export async function issueStockAction(
 
   if (error) {
     throw new Error(error.message);
+  }
+
+  // Reflect the issue on the BOQ: log quantity_measured on the linked line.
+  // Inserted AFTER the stock movement; on any failure, reverse the stock-out
+  // so inventory and BOQ never disagree.
+  if (input.boqItemId) {
+    const txnId = (data as { transaction_id?: string }).transaction_id;
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    const note = input.purpose.trim()
+      ? `Inventory issue (${txnId ?? "STK"}) — ${input.purpose.trim()}`
+      : `Inventory issue (${txnId ?? "STK"})`;
+
+    const { error: logError } = await supabase
+      .from("boq_measurement_logs")
+      .insert({
+        boq_item_id: input.boqItemId,
+        quantity_measured: input.quantity,
+        note,
+        logged_by: user?.id,
+      });
+
+    if (logError) {
+      // Compensate: reverse the stock-out before surfacing the failure.
+      if (!txnId) {
+        throw new Error(
+          `Stock was issued but the BOQ update failed (${logError.message}) and no transaction id was returned, so the issue could NOT be auto-reversed. Inventory and BOQ are now out of sync — reconcile before further issues.`
+        );
+      }
+      const { error: reverseError } = await supabase.rpc(
+        "process_inventory_movement",
+        {
+          p_organization_id: organizationId,
+          p_project_id: projectId,
+          p_material_id: input.materialId,
+          p_transaction_type: "returned",
+          p_quantity: input.quantity,
+          p_original_transaction_id: txnId,
+          p_notes: "Auto-reversal — BOQ measurement log failed",
+        }
+      );
+      if (reverseError) {
+        throw new Error(
+          `Stock was issued (transaction ${txnId}) but the BOQ update failed (${logError.message}) AND the automatic reversal also failed (${reverseError.message}). Inventory and BOQ are now out of sync — reconcile before further issues.`
+        );
+      }
+      throw new Error(
+        `Stock issued but BOQ update failed; the issue was reversed. ${logError.message}`
+      );
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/site-inventory`);

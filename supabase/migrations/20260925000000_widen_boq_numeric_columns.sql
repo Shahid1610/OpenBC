@@ -9,6 +9,9 @@
 -- Fix: drop the generated column, widen its inputs, then re-add it at
 -- numeric(30,2) so a subsequent value pair can never overflow it again. All
 -- column ALTERs are idempotent (no-op when already widened).
+-- Quantity columns (boq_measurement_logs.quantity_measured,
+-- boq_material_captures.quantity, boq_capture_applications.quantity) are
+-- widened to numeric(14,4) per the agreed precision choice.
 --
 -- The following views read the columns being altered, so Postgres refuses to
 -- ALTER their types while the views exist (SQLSTATE 0A000):
@@ -16,9 +19,10 @@
 --   * public.boq_item_cost_summary       -> reads agreed_amount
 --   * public.boq_item_current_progress   -> reads quantity_measured
 -- We therefore drop them, widen, then recreate each with its EXACT current
--- definition (boq_item_current_progress is recreated with
--- security_invoker = on, per 20260918010000). cost_control_summary's UNION
--- limb has its NULL casts bumped to the widened types so both branches match.
+-- definition (boq_item_current_progress, boq_item_cost_summary and
+-- cost_control_summary are recreated with security_invoker = on).
+-- cost_control_summary's UNION limb has its NULL casts bumped to the widened
+-- types so both branches match.
 
 DROP VIEW IF EXISTS public.cost_control_summary;
 DROP VIEW IF EXISTS public.boq_item_current_progress;
@@ -26,7 +30,9 @@ DROP VIEW IF EXISTS public.boq_item_cost_summary;
 
 -- trg_sync_boq_item_milestone lists agreed_amount/agreed_quantity in its
 -- UPDATE OF list, so Postgres blocks the ALTER while it exists (0A000). Drop
--- and recreate it unchanged (migration 20260924000000, §4).
+-- and recreate it. The function (and the phase_id column it references) comes
+-- from 20260923000000, so recreation is guarded — the overflow fix applies even
+-- when the phases module has not been migrated yet.
 DROP TRIGGER IF EXISTS trg_sync_boq_item_milestone ON public.boq_items;
 
 -- agreed_amount is GENERATED ALWAYS AS (agreed_quantity * rate) STORED, so its
@@ -55,19 +61,21 @@ ALTER TABLE public.boq_items
 
 -- Measurement + stock-apply flows mirror the same quantities.
 ALTER TABLE public.boq_measurement_logs
-  ALTER COLUMN quantity_measured TYPE numeric(18, 2);
+  ALTER COLUMN quantity_measured TYPE numeric(14, 4);
 
 ALTER TABLE public.boq_material_captures
-  ALTER COLUMN quantity TYPE numeric(18, 2);
+  ALTER COLUMN quantity TYPE numeric(14, 4);
 
 ALTER TABLE public.boq_capture_applications
-  ALTER COLUMN quantity TYPE numeric(18, 2);
+  ALTER COLUMN quantity TYPE numeric(14, 4);
 
 -- ----------------------------------------------------------------------------
 -- Recreate the dropped views (definitions captured via pg_get_viewdef:
 -- pg_depend links each view's _RETURN rule to the referenced columns).
 -- ----------------------------------------------------------------------------
-CREATE OR REPLACE VIEW public.boq_item_cost_summary AS
+CREATE OR REPLACE VIEW public.boq_item_cost_summary
+WITH (security_invoker = on)
+AS
 SELECT
   b.id AS boq_item_id,
   b.project_id,
@@ -92,7 +100,9 @@ SELECT
 FROM public.boq_measurement_logs
 GROUP BY boq_item_id;
 
-CREATE OR REPLACE VIEW public.cost_control_summary AS
+CREATE OR REPLACE VIEW public.cost_control_summary
+WITH (security_invoker = on)
+AS
 WITH item_spend AS (
   SELECT
     cost_spend_entries.boq_item_id,
@@ -154,16 +164,25 @@ SELECT
   t.spent_amount,
   NULL::numeric(30,2) AS variance,
   NULL::numeric AS spent_percent,
-  NULL::numeric(18,2) AS measured_quantity,
+  NULL::numeric(14,4) AS measured_quantity,
   NULL::timestamp with time zone AS last_logged_at,
   true AS is_project_level
 FROM project_spend t;
 
--- Recreate the milestone-sync trigger exactly as it was (20260924000000, §4).
-CREATE TRIGGER trg_sync_boq_item_milestone
-AFTER INSERT OR UPDATE OF kind, description, agreed_amount, agreed_quantity, item_number, phase_id, section_id, project_id
-ON public.boq_items
-FOR EACH ROW EXECUTE FUNCTION public.trg_boq_item_milestone_sync();
+-- Recreate the milestone-sync trigger exactly as it was (20260924000000, §4)
+-- when the phases module is present (function + phase_id column arrive together
+-- from 20260923000000); skip it otherwise so this file runs standalone.
+DO $$
+BEGIN
+  IF to_regprocedure('public.trg_boq_item_milestone_sync()') IS NOT NULL THEN
+    EXECUTE $CREATE$
+      CREATE TRIGGER trg_sync_boq_item_milestone
+      AFTER INSERT OR UPDATE OF kind, description, agreed_amount, agreed_quantity, item_number, phase_id, section_id, project_id
+      ON public.boq_items
+      FOR EACH ROW EXECUTE FUNCTION public.trg_boq_item_milestone_sync()
+    $CREATE$;
+  END IF;
+END $$;
 
 -- The existing CHECK constraints (agreed_quantity > 0, rate >= 0,
 -- quantity_measured > 0) are precision-agnostic and carry over unchanged.

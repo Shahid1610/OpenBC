@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { IconX, IconTag, IconPackage, IconAlertTriangle } from "@tabler/icons-react";
+import { IconX, IconTag, IconPackage } from "@tabler/icons-react";
 import type { BoqItem } from "./types";
 import { logMeasurement, updateMeasurementLog } from "./actions";
 
@@ -39,20 +39,11 @@ export function MeasurementLogDialog({
   const [note, setNote] = useState(existingLog?.note ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /* Over-budget gate: same pattern as the Add Line Item form — the user is
-     asked (not silently blocked) before a measurement that exceeds the item's
-     agreed quantity. Material items are excluded: the DB trigger forbids
-     over-consumption outright, so they get the hard cap instead. */
-  const [showBudgetWarning, setShowBudgetWarning] = useState(false);
-  const [budgetAccepted, setBudgetAccepted] = useState(false);
-
   useEffect(() => {
     if (open) {
       setDelta(existingLog?.quantity_measured?.toString() ?? "");
       setNote(existingLog?.note ?? "");
       setError(null);
-      setShowBudgetWarning(false);
-      setBudgetAccepted(false);
     }
   }, [open, existingLog]);
 
@@ -70,13 +61,14 @@ export function MeasurementLogDialog({
     0,
     measuredQuantity - existingLogQty + (validDelta ? parsedDelta : 0)
   );
-  /* Material hard-cap: block the user (and the submit button) the moment a
-     new entry exceeds the remaining agreed quantity.  The DB trigger
-     (§6b / trg_prevent_material_overuse) is the real enforcement layer, but
-     the UI should stop the user before they ever hit that server error.
-     Applied on add only; edits fall back to the net-effect math above. */
-  const materialOverCap =
-    mode === "add" && !isWork && validDelta && parsedDelta > remaining;
+  /* Hard cap — both kinds, add AND edit: the item's agreed quantity is the
+     ceiling, so a work-done line can never be measured past its threshold
+     (equal to, or below, it is fine). `newMeasured` is the net effect of this
+     entry — in edit mode the log's own quantity is swapped out first.  For
+     materials the DB trigger (§6b / trg_prevent_material_overuse) is the
+     backstop; work items are capped here in the UI. */
+  const blocked =
+    item.agreed_quantity > 0 && validDelta && newMeasured > item.agreed_quantity;
   const newPct =
     item.agreed_quantity > 0
       ? Math.round((newMeasured / item.agreed_quantity) * 1000) / 10
@@ -86,23 +78,12 @@ export function MeasurementLogDialog({
       ? Math.round((measuredQuantity / item.agreed_quantity) * 1000) / 10
       : 0;
   const newRemaining = Math.max(0, item.agreed_quantity - newMeasured);
-
-  /* Work items are allowed to go past their agreed quantity (that is how a
-     section goes over budget), but only with an explicit warning. */
-  const exceedsItemBudget =
-    isWork && item.agreed_quantity > 0 && newMeasured > item.agreed_quantity;
   const overByQuantity = Math.max(0, newMeasured - item.agreed_quantity);
 
   async function handleSubmit() {
     if (!validDelta) return;
-
-    /* Over-budget gate: if this entry pushes the item past its agreed
-       quantity, ask first — default is to NOT proceed. */
-    if (exceedsItemBudget && !budgetAccepted) {
-      setShowBudgetWarning(true);
-      setError(null);
-      return;
-    }
+    /* Hard cap: never submit past the agreed threshold. */
+    if (blocked) return;
 
     setSaving(true);
     setError(null);
@@ -126,13 +107,6 @@ export function MeasurementLogDialog({
     } else {
       setError(result.error ?? "Something went wrong.");
     }
-  }
-
-  function continueAnyway() {
-    setBudgetAccepted(true);
-    setShowBudgetWarning(false);
-    setError(null);
-    void handleSubmit();
   }
 
   const Icon = isWork ? IconTag : IconPackage;
@@ -222,10 +196,13 @@ export function MeasurementLogDialog({
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
               placeholder="0"
             />
-            {materialOverCap && (
+            {blocked && (
               <p className="mt-1.5 text-sm text-red-600">
-                Only {remaining.toLocaleString("en-IN")} {item.unit} remaining —
-                this entry would overdraw the item.
+                This entry would take the total to{" "}
+                {newMeasured.toLocaleString("en-IN")} {item.unit} —{" "}
+                {overByQuantity.toLocaleString("en-IN")} {item.unit} past the
+                agreed threshold of{" "}
+                {item.agreed_quantity.toLocaleString("en-IN")} {item.unit}.
               </p>
             )}
           </div>
@@ -262,40 +239,6 @@ export function MeasurementLogDialog({
             </div>
           </div>
 
-          {showBudgetWarning && exceedsItemBudget && (
-            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 dark:border-amber-900/40 dark:bg-amber-900/10">
-              <p className="flex items-center gap-2 text-sm font-medium text-amber-700 dark:text-amber-400">
-                <IconAlertTriangle className="h-4 w-4 shrink-0" />
-                This measurement exceeds the item&apos;s agreed budget
-              </p>
-              <p className="mt-1.5 text-xs leading-relaxed text-amber-600/90 dark:text-amber-400/90">
-                Agreed: {item.agreed_quantity.toLocaleString("en-IN")} {item.unit}
-                {" "}· Total after this entry:{" "}
-                {newMeasured.toLocaleString("en-IN")} {item.unit}
-                {" "}({overByQuantity.toLocaleString("en-IN")} {item.unit} over)
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Do you want to proceed even after going over the agreed quantity?
-              </p>
-              <div className="mt-3 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBudgetWarning(false)}
-                  className="rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-amber-100 dark:border-amber-900/40 dark:bg-zinc-900 dark:hover:bg-amber-900/20"
-                >
-                  Review entry
-                </button>
-                <button
-                  type="button"
-                  onClick={continueAnyway}
-                  className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-amber-700"
-                >
-                  Continue anyway
-                </button>
-              </div>
-            </div>
-          )}
-
           {error && (
             <p className="mt-3 text-sm text-red-600">{error}</p>
           )}
@@ -312,7 +255,7 @@ export function MeasurementLogDialog({
           </button>
           <button
             type="button"
-            disabled={!validDelta || saving || materialOverCap || showBudgetWarning}
+            disabled={!validDelta || saving || blocked}
             onClick={handleSubmit}
             className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >

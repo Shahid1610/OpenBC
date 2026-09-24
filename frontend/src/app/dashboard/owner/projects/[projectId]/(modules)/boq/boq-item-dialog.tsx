@@ -163,7 +163,17 @@ export function BoqItemDialog({
       setDescription(item?.description ?? "");
       setUnit(item?.unit ?? "");
       setAgreedQty(item?.agreed_quantity?.toString() ?? "");
-      setRate(item?.rate?.toString() ?? "");
+      /* When a material item is already linked to inventory, show the
+         inventory's current standard unit cost — the rate is locked to it. */
+      const linkedOnOpen =
+        item?.item_type === "material" && item?.material_id
+          ? linkableMaterials.find((m) => m.id === item.material_id)
+          : null;
+      setRate(
+        linkedOnOpen?.standard_unit_cost != null
+          ? String(linkedOnOpen.standard_unit_cost)
+          : item?.rate?.toString() ?? ""
+      );
       setError(null);
       setShowBudgetWarning(false);
       setBudgetAccepted(false);
@@ -211,6 +221,11 @@ export function BoqItemDialog({
   const linkedMaterial = linkableMaterials.find((m) => m.id === materialId);
   const lockedUnit = linkedMaterial?.unit_of_measure?.trim() ?? "";
   const unitLocked = itemType === "material" && lockedUnit !== "";
+  /* The rate is FIXED to the linked material's standard unit cost — inventory
+     cost is the source of truth, so the BOQ line can never bill a different
+     rate than what inventory charges. */
+  const linkedRate = linkedMaterial?.standard_unit_cost ?? null;
+  const rateLocked = itemType === "material" && linkedRate != null;
   const lockedUnitInList = unitOptions.some(
     (u) => normalizeUnit(u) === normalizeUnit(lockedUnit)
   );
@@ -253,13 +268,9 @@ export function BoqItemDialog({
       /* the unit is locked to the linked material's unit_of_measure */
       setUnit(mat.unit_of_measure.trim());
     }
-    /* prefill the rate from the material's standard unit cost only if the
-       user hasn't typed one — the BOQ rate stays editable (site rates differ) */
-    if (
-      mat?.standard_unit_cost != null &&
-      mat.standard_unit_cost > 0 &&
-      !rate.trim()
-    ) {
+    /* the rate is FIXED to the inventory material's standard unit cost — no
+       mix-up between what inventory charges and what the BOQ line bills. */
+    if (mat?.standard_unit_cost != null) {
       setRate(String(mat.standard_unit_cost));
     }
   }
@@ -318,6 +329,10 @@ export function BoqItemDialog({
       setError("Rate must be >= 0.");
       return;
     }
+    /* Locked-material rate: save the inventory cost verbatim — never a typed
+       value that slipped in before the link. */
+    const finalRate =
+      rateLocked && linkedRate != null ? Number(linkedRate) : parsedRate;
 
     /* Budget-overrun gate: if this item pushes the section past its agreed
        budget, ask first — default is to NOT proceed. */
@@ -335,7 +350,7 @@ export function BoqItemDialog({
       description: description.trim(),
       unit: finalUnit,
       agreed_quantity: parsedQty,
-      rate: parsedRate,
+      rate: finalRate,
       item_type: itemType,
       kind,
       material_id: materialId || null,
@@ -565,10 +580,17 @@ export function BoqItemDialog({
               min="0"
               step="any"
               value={rate}
-              onChange={(e) => setRate(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+              onChange={rateLocked ? undefined : (e) => setRate(e.target.value)}
+              disabled={rateLocked}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
               placeholder="0"
             />
+            {rateLocked && linkedRate != null && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Fixed to inventory cost: {formatCurrency(Number(linkedRate))} per{" "}
+                {lockedUnit || "unit"}. Unlink the material to change it.
+              </p>
+            )}
           </div>
 
           {/* Line Amount (read-only) */}
