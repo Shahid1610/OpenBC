@@ -453,6 +453,7 @@ export async function createMaterialRequest(
     requiredBy?: string | null;
     notes?: string | null;
     preferredVendorId?: string | null;
+    boqItemId?: string | null;
     items: { materialId: string; quantity: number; unit: string }[];
   }
 ) {
@@ -484,6 +485,8 @@ export async function createMaterialRequest(
       required_by: input.requiredBy || null,
       notes: input.notes || null,
       preferred_vendor_id: input.procurementPath === "simple_purchase" ? input.preferredVendorId : null,
+      // BOQ "Request" hands off the originating BOQ item (material-only, enforced by DB trigger)
+      boq_item_id: input.boqItemId || null,
       requested_by: user.id,
     })
     .select("id, request_number")

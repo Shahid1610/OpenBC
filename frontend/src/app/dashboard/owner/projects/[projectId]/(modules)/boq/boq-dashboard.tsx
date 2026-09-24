@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   IconArrowLeft,
@@ -13,17 +13,21 @@ import {
   IconHistory,
   IconX,
   IconBulb,
+  IconLoader2,
 } from "@tabler/icons-react";
 import type {
   BoqDashboardData,
   BoqItem,
   BoqMeasurementLog,
   BoqItemType,
+  BoqProjectPhase,
   SectionSummary,
   BoqMaterialCapture,
 } from "./types";
 import { BoqItemDialog } from "./boq-item-dialog";
 import { MeasurementLogDialog } from "./measurement-log-dialog";
+import { MaterialRequestDialog } from "../procurement/material-request-dialog";
+import type { Material, Vendor } from "../procurement/types";
 import {
   deleteBoqItem,
   deleteMeasurementLog,
@@ -31,6 +35,8 @@ import {
   skipMaterialCapture,
   unskipMaterialCapture,
   undoCaptureApplication,
+  setSectionPhase,
+  getBoqRequestContext,
 } from "./actions";
 
 /* ------------------------------------------------------------------ */
@@ -45,6 +51,68 @@ function formatInr(value: number): string {
 
 function fmtQty(v: number): string {
   return Number(v.toFixed(2)).toLocaleString("en-IN");
+}
+
+/* ---- §6c inline history helpers ---- */
+
+interface HistoryRow {
+  log: BoqMeasurementLog;
+  runningTotal: number;
+  progressPct: number;
+  milestone: number | null;
+}
+
+/* §6c: collect an item's measurement entries chronologically, computing a
+   running total, % of agreed_quantity, and a 20%-step milestone marker for
+   each entry (badged when a NEW 20% multiple is crossed vs the prior entry). */
+function buildHistoryRows(
+  item: BoqItem,
+  logs: BoqMeasurementLog[]
+): HistoryRow[] {
+  const itemLogs = logs.filter((l) => l.boq_item_id === item.id);
+  type Entry = BoqMeasurementLog & { runningTotal: number; exactPct: number };
+  const chrono: Entry[] = itemLogs
+    .sort(
+      (a, b) =>
+        new Date(a.logged_at).getTime() - new Date(b.logged_at).getTime()
+    )
+    .reduce<Entry[]>((acc, log) => {
+      const runningTotal =
+        (acc[acc.length - 1]?.runningTotal ?? 0) + log.quantity_measured;
+      acc.push({
+        ...log,
+        runningTotal,
+        exactPct:
+          item.agreed_quantity > 0
+            ? (runningTotal / item.agreed_quantity) * 100
+            : 0,
+      });
+      return acc;
+    }, []);
+  let prevBucket = 0;
+  return chrono.map((entry) => {
+    const bucket = Math.floor(entry.exactPct / 20);
+    const milestone = bucket > prevBucket ? bucket * 20 : null;
+    prevBucket = bucket;
+    return {
+      log: entry,
+      runningTotal: entry.runningTotal,
+      progressPct: entry.exactPct,
+      milestone,
+    };
+  });
+}
+
+function formatLogTime(iso: string): string {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  })} · ${d.toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  })}`;
 }
 
 function kindLabel(kind: string): string {
@@ -86,14 +154,16 @@ interface BoqDashboardProps {
   projectId: string;
   projectName: string;
   data: BoqDashboardData;
+  initialLogItemId?: string;
 }
 
 export function BoqDashboard({
   projectId,
   projectName,
   data,
+  initialLogItemId,
 }: BoqDashboardProps) {
-  const { items, sections, logs, materials, inventoryMaterials, progressMap, estimate, isOwner, captures } = data;
+  const { items, sections, logs, materials, inventoryMaterials, phases, progressMap, estimate, isOwner, captures } = data;
 
   /* ---- Derived unit list ----
      The materials catalog is the source of units, but it doesn't guarantee
@@ -237,6 +307,7 @@ export function BoqDashboard({
   }, [items, progressMap]);
 
   /* ---- State ---- */
+  const router = useRouter();
   const [expandedSections, setExpandedSections] = useState<Set<string>>(
     new Set()
   );
@@ -258,36 +329,64 @@ export function BoqDashboard({
     existingLog?: BoqMeasurementLog | null;
   }>({ open: false, mode: "add" });
 
-  const [historyItem, setHistoryItem] = useState<BoqItem | null>(null);
+  const [expandedHistory, setExpandedHistory] = useState<Set<string>>(
+    new Set()
+  );
+  const [requestDialog, setRequestDialog] = useState<{
+    open: boolean;
+    item: BoqItem | null;
+    loading: boolean;
+    error: string | null;
+    materials?: Material[] | null;
+    vendors?: Vendor[] | null;
+  }>({ open: false, item: null, loading: false, error: null });
+
   const [deleteConfirm, setDeleteConfirm] = useState<{
     type: "item" | "log";
     id: string;
     label: string;
   } | null>(null);
 
-  /* ---- History rows (for the per-item history modal) ---- */
-  /* §6c: compute running totals chronologically; display newest-first. */
-  const historyRows = useMemo(() => {
-    if (!historyItem) return [];
-    const itemLogs = logs.filter((l) => l.boq_item_id === historyItem.id);
-    const chrono = [...itemLogs].sort(
-      (a, b) => new Date(a.logged_at).getTime() - new Date(b.logged_at).getTime()
-    );
-    let running = 0;
-    return chrono
-      .map((l) => {
-        running += l.quantity_measured;
-        return {
-          log: l,
-          runningTotal: running,
-          progressPct:
-            historyItem.agreed_quantity > 0
-              ? Math.round((running / historyItem.agreed_quantity) * 100)
-              : 0,
-        };
-      })
-      .reverse();
-  }, [historyItem, logs]);
+  /* ---- Deep-link: open "Log Work Done" for ?logItem=<id> ---- */
+  const autoOpened = useRef<string | null>(null);
+  useEffect(() => {
+    if (!initialLogItemId || autoOpened.current === initialLogItemId) return;
+    autoOpened.current = initialLogItemId;
+    const target = items.find((i) => i.id === initialLogItemId);
+    if (target) {
+      setLogDialog({ open: true, mode: "add", item: target });
+    }
+  }, [initialLogItemId, items]);
+
+  /* ---- §8 Request handoff — embedded Procurement dialog ---- */
+  async function openRequestDialog(item: BoqItem) {
+    setRequestDialog({ open: true, item, loading: true, error: null });
+    try {
+      const ctx = await getBoqRequestContext(projectId);
+      setRequestDialog({
+        open: true,
+        item,
+        loading: false,
+        error: null,
+        materials: ctx.materials,
+        vendors: ctx.vendors,
+      });
+    } catch (e) {
+      console.error("Failed to load request context:", e);
+      setRequestDialog((prev) => ({
+        ...prev,
+        loading: false,
+        error:
+          e instanceof Error
+            ? e.message
+            : "Failed to load request context.",
+      }));
+    }
+  }
+
+  function closeRequestDialog() {
+    setRequestDialog((prev) => ({ ...prev, open: false }));
+  }
 
   /* ---- Helpers ---- */
   function toggleSection(id: string) {
@@ -307,6 +406,15 @@ export function BoqDashboard({
     setExpandedSections(new Set());
   }
 
+  function toggleHistory(itemId: string) {
+    setExpandedHistory((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  }
+
   async function handleDelete() {
     if (!deleteConfirm) return;
     if (deleteConfirm.type === "item") {
@@ -320,6 +428,14 @@ export function BoqDashboard({
 
   function getProgress(item: BoqItem) {
     return progressMap[item.id]?.measured_quantity ?? 0;
+  }
+
+  async function handleSetSectionPhase(sectionId: string, phaseId: string | null) {
+    const result = await setSectionPhase(projectId, sectionId, phaseId);
+    if (!result.success) {
+      console.error("Failed to set section phase:", result.error);
+    }
+    router.refresh();
   }
 
   const openCount = expandedSections.size;
@@ -510,7 +626,6 @@ export function BoqDashboard({
               <SectionCard
                 key={ss.section.id}
                 ss={ss}
-                projectId={projectId}
                 expanded={expandedSections.has(ss.section.id)}
                 onToggle={() => toggleSection(ss.section.id)}
                 isOwner={isOwner}
@@ -541,8 +656,15 @@ export function BoqDashboard({
                 onMeasure={(item) =>
                   setLogDialog({ open: true, mode: "add", item })
                 }
-                onViewHistory={(item) => setHistoryItem(item)}
+                onToggleHistory={(item) => toggleHistory(item.id)}
+                onRequest={(item) => openRequestDialog(item)}
+                logs={logs}
+                expandedHistory={expandedHistory}
                 getProgress={getProgress}
+                phases={phases}
+                onSetPhase={(sectionId, phaseId) =>
+                  handleSetSectionPhase(sectionId, phaseId)
+                }
               />
             ))}
           </>
@@ -675,6 +797,7 @@ export function BoqDashboard({
         projectId={projectId}
         sectionId={itemDialog.sectionId}
         sectionName={itemDialog.sectionName}
+        sections={sections}
         mode={itemDialog.mode}
         item={itemDialog.item ?? null}
         units={unitList}
@@ -708,97 +831,66 @@ export function BoqDashboard({
         />
       )}
 
-      {/* History Modal — §6c: running totals + progress per row */}
-      {historyItem && (
+      {/* §8 Request handoff — embedded Procurement "New Material Request" dialog */}
+      {requestDialog.open && requestDialog.item && requestDialog.loading && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div
-            className="fixed inset-0 bg-black/50 backdrop-blur-xs"
-            onClick={() => setHistoryItem(null)}
-          />
-          <div className="relative w-full max-w-2xl rounded-2xl bg-white shadow-lg dark:bg-zinc-900">
-            <div className="flex items-center justify-between border-b px-6 py-4 dark:border-zinc-800">
-              <div>
-                <h3 className="text-lg font-semibold">
-                  IT{historyItem.item_number} — {historyItem.description} — History
-                </h3>
-                <p className="text-xs text-muted-foreground">
-                  {historyRows.length} entry
-                  {historyRows.length === 1 ? "" : "s"}
-                </p>
-              </div>
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-xs" />
+          <div className="relative flex w-full max-w-sm items-center gap-3 rounded-2xl bg-white p-6 shadow-lg dark:bg-zinc-900">
+            <IconLoader2 className="h-5 w-5 animate-spin text-blue-600" />
+            <p className="text-sm text-muted-foreground">
+              Loading materials…
+            </p>
+          </div>
+        </div>
+      )}
+
+      {requestDialog.open && requestDialog.item && requestDialog.error && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-xs" />
+          <div className="relative w-full max-w-sm rounded-2xl bg-white p-6 shadow-lg dark:bg-zinc-900">
+            <p className="text-sm font-medium text-destructive">
+              {requestDialog.error}
+            </p>
+            <div className="mt-4 flex justify-end gap-3">
               <button
                 type="button"
-                onClick={() => setHistoryItem(null)}
-                className="rounded-lg p-1.5 text-muted-foreground transition hover:bg-slate-100 dark:hover:bg-zinc-800"
+                onClick={closeRequestDialog}
+                className="rounded-lg px-4 py-2 text-sm font-medium text-muted-foreground transition hover:bg-slate-100 dark:hover:bg-zinc-800"
               >
-                <IconX className="h-5 w-5" />
+                Close
               </button>
-            </div>
-
-            <div className="max-h-[60vh] overflow-y-auto px-6 py-5">
-              {historyRows.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">
-                  No measurement entries for this item.
-                </p>
-              ) : (
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b text-left text-xs uppercase tracking-wider text-muted-foreground dark:border-zinc-800">
-                      <th className="px-2 py-2 font-medium">Date</th>
-                      <th className="px-2 py-2 font-medium">Qty Measured</th>
-                      <th className="px-2 py-2 font-medium">Running Total</th>
-                      <th className="px-2 py-2 font-medium">Progress</th>
-                      <th className="px-2 py-2 font-medium">Logged By</th>
-                      <th className="px-2 py-2 font-medium">Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {historyRows.map(({ log, runningTotal, progressPct }) => (
-                      <tr
-                        key={log.id}
-                        className="border-b last:border-0 dark:border-zinc-800"
-                      >
-                        <td className="whitespace-nowrap px-2 py-2.5 text-muted-foreground">
-                          {new Date(log.logged_at).toLocaleDateString("en-IN", {
-                            day: "numeric",
-                            month: "short",
-                            year: "numeric",
-                          })}{" "}
-                          {new Date(log.logged_at).toLocaleTimeString("en-IN", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </td>
-                        <td className="px-2 py-2.5 tabular-nums">
-                          +{fmtQty(log.quantity_measured)}{" "}
-                          <span className="text-muted-foreground">
-                            {historyItem.unit}
-                          </span>
-                        </td>
-                        <td className="px-2 py-2.5 tabular-nums">
-                          {fmtQty(runningTotal)}{" "}
-                          <span className="text-muted-foreground">
-                            {historyItem.unit}
-                          </span>
-                        </td>
-                        <td className="px-2 py-2.5 tabular-nums">
-                          {progressPct}%
-                        </td>
-                        <td className="px-2 py-2.5 text-muted-foreground">
-                          {log.profile?.full_name ?? log.profile?.email ?? "—"}
-                        </td>
-                        <td className="px-2 py-2.5 text-muted-foreground">
-                          {log.note ?? "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  requestDialog.item && openRequestDialog(requestDialog.item)
+                }
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
+              >
+                Retry
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      {requestDialog.open &&
+        requestDialog.item &&
+        !requestDialog.loading &&
+        !requestDialog.error &&
+        requestDialog.materials &&
+        requestDialog.vendors && (
+          <MaterialRequestDialog
+            open={requestDialog.open}
+            onOpenChange={closeRequestDialog}
+            projectId={projectId}
+            materials={requestDialog.materials}
+            vendors={requestDialog.vendors}
+            boqItem={{
+              id: requestDialog.item.id,
+              description: requestDialog.item.description,
+            }}
+          />
+        )}
 
       {/* Delete Confirmation */}
       {deleteConfirm && (
@@ -869,7 +961,6 @@ function StatPill({
 
 function SectionCard({
   ss,
-  projectId,
   expanded,
   onToggle,
   isOwner,
@@ -877,11 +968,15 @@ function SectionCard({
   onEditItem,
   onDeleteItem,
   onMeasure,
-  onViewHistory,
+  onToggleHistory,
+  onRequest,
+  logs,
+  expandedHistory,
   getProgress,
+  phases,
+  onSetPhase,
 }: {
   ss: SectionSummary;
-  projectId: string;
   expanded: boolean;
   onToggle: () => void;
   isOwner: boolean;
@@ -889,8 +984,13 @@ function SectionCard({
   onEditItem: (item: BoqItem) => void;
   onDeleteItem: (item: BoqItem) => void;
   onMeasure: (item: BoqItem) => void;
-  onViewHistory: (item: BoqItem) => void;
+  onToggleHistory: (item: BoqItem) => void;
+  onRequest: (item: BoqItem) => void;
+  logs: BoqMeasurementLog[];
+  expandedHistory: Set<string>;
   getProgress: (item: BoqItem) => number;
+  phases: BoqProjectPhase[];
+  onSetPhase: (sectionId: string, phaseId: string | null) => void;
 }) {
   const statusColorMap = {
     green: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400",
@@ -929,6 +1029,30 @@ function SectionCard({
           >
             {ss.statusPill}
           </span>
+          {isOwner && phases.length > 0 && (
+            <label className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                Phase
+              </span>
+              <select
+                value={ss.section.phase_id ?? ""}
+                onChange={(e) =>
+                  onSetPhase(
+                    ss.section.id,
+                    e.target.value === "" ? null : e.target.value
+                  )
+                }
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium text-slate-700 outline-none transition focus:border-blue-400 focus:ring-2 focus:ring-blue-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:focus:ring-blue-900/40"
+              >
+                <option value="">No phase</option>
+                {phases.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.sequence}. {p.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {isOwner && (
             <button
               type="button"
@@ -1000,12 +1124,14 @@ function SectionCard({
                       : 0;
                   const amount = measured * item.rate;
                   const isWork = item.item_type === "work";
+                  const historyOpen = expandedHistory.has(item.id);
+                  const historyRows = historyOpen
+                    ? buildHistoryRows(item, logs)
+                    : [];
 
                   return (
-                    <tr
-                      key={item.id}
-                      className="border-b last:border-0 dark:border-zinc-800"
-                    >
+                    <Fragment key={item.id}>
+                      <tr className="border-b dark:border-zinc-800">
                       <td className="px-2 py-3 font-medium text-muted-foreground">
                         {item.item_number}
                       </td>
@@ -1073,25 +1199,32 @@ function SectionCard({
                             {isWork ? "Measure" : "Log Use"}
                           </button>
 
-                          {/* History */}
+                          {/* History — toggles the inline §6c history row */}
                           <button
                             type="button"
-                            onClick={() => onViewHistory(item)}
-                            className="rounded-md p-1 text-muted-foreground hover:text-foreground"
+                            onClick={() => onToggleHistory(item)}
+                            aria-pressed={historyOpen}
+                            title="View measurement history"
+                            className={`rounded-md p-1 transition ${
+                              historyOpen
+                                ? "text-primary"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
                           >
                             <IconHistory className="h-4 w-4" />
                           </button>
 
-                          {/* Request — navigate to the Procurement module
-                              (Material Requests tab) for this item. */}
+                          {/* Request — opens the embedded Procurement
+                              material-request dialog for this item (§8). */}
                           {!isWork && (
-                            <a
-                              href={`/dashboard/owner/projects/${projectId}/procurement`}
+                            <button
+                              type="button"
+                              onClick={() => onRequest(item)}
                               title="Create a material request in Procurement"
                               className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-1 text-xs font-medium text-amber-700 transition hover:bg-amber-100 dark:bg-amber-900/20 dark:text-amber-400 dark:hover:bg-amber-900/30"
                             >
                               Request
-                            </a>
+                            </button>
                           )}
 
                           {/* Edit */}
@@ -1117,7 +1250,100 @@ function SectionCard({
                           )}
                         </div>
                       </td>
-                    </tr>
+                      </tr>
+
+                      {/* §6c inline history — measured entries + 20% milestone badges */}
+                      {historyOpen && (
+                        <tr className="border-b bg-slate-50/70 dark:border-zinc-800 dark:bg-zinc-800/40">
+                          <td colSpan={9} className="px-4 py-3">
+                            <div className="mb-2 text-[11px] text-muted-foreground">
+                              Every measured entry — milestones show when each
+                              20% step was crossed
+                            </div>
+                            {historyRows.length === 0 ? (
+                              <p className="py-2 text-center text-xs text-muted-foreground">
+                                No measurement entries for this item.
+                              </p>
+                            ) : (
+                              <table className="w-full text-xs">
+                                <thead>
+                                  <tr className="border-b text-left text-[10px] uppercase tracking-wider text-muted-foreground dark:border-zinc-800">
+                                    <th className="py-1.5 pr-3 font-medium">Date</th>
+                                    <th className="py-1.5 pr-3 font-medium">
+                                      Qty (this entry)
+                                    </th>
+                                    <th className="py-1.5 pr-3 font-medium">
+                                      Cumulative
+                                    </th>
+                                    <th className="py-1.5 pr-3 font-medium">
+                                      % Complete
+                                    </th>
+                                    <th className="py-1.5 pr-3 font-medium">
+                                      Milestone
+                                    </th>
+                                    <th className="py-1.5 pr-3 font-medium">Note</th>
+                                    <th className="py-1.5 font-medium">By</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {historyRows.map(
+                                    ({
+                                      log,
+                                      runningTotal,
+                                      progressPct,
+                                      milestone,
+                                    }) => (
+                                      <tr
+                                        key={log.id}
+                                        className="border-b last:border-0 dark:border-zinc-800"
+                                      >
+                                        <td className="whitespace-nowrap py-1.5 pr-3 text-muted-foreground">
+                                          {formatLogTime(log.logged_at)}
+                                        </td>
+                                        <td className="whitespace-nowrap py-1.5 pr-3 tabular-nums">
+                                          +{fmtQty(log.quantity_measured)}{" "}
+                                          <span className="text-muted-foreground">
+                                            {item.unit}
+                                          </span>
+                                        </td>
+                                        <td className="whitespace-nowrap py-1.5 pr-3 tabular-nums">
+                                          {fmtQty(runningTotal)}{" "}
+                                          <span className="text-muted-foreground">
+                                            {item.unit}
+                                          </span>
+                                        </td>
+                                        <td className="py-1.5 pr-3 tabular-nums">
+                                          {Math.round(progressPct)}%
+                                        </td>
+                                        <td className="py-1.5 pr-3">
+                                          {milestone !== null ? (
+                                            <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400">
+                                              {milestone}% ✓
+                                            </span>
+                                          ) : (
+                                            <span className="text-muted-foreground">
+                                              —
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="max-w-[180px] truncate py-1.5 pr-3 text-muted-foreground">
+                                          {log.note ?? "—"}
+                                        </td>
+                                        <td className="py-1.5 text-muted-foreground">
+                                          {log.profile?.full_name ??
+                                            log.profile?.email ??
+                                            "—"}
+                                        </td>
+                                      </tr>
+                                    )
+                                  )}
+                                </tbody>
+                              </table>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>
