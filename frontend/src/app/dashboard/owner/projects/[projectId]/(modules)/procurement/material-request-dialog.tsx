@@ -165,7 +165,7 @@ export function MaterialRequestDialog({
 
     setLoading(true);
     try {
-      const result = await createMaterialRequest(projectId, {
+      await createMaterialRequest(projectId, {
         procurementPath,
         urgency,
         requiredBy: requiredBy || null,

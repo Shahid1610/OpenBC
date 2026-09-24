@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
-import { notFound } from "next/navigation";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/card";
 import { ToggleSwitch } from "./toggle-client";
@@ -14,14 +15,32 @@ export default async function TransparencyPage({
   const { projectId } = await params;
   const supabase = await createClient();
 
-  const { data: settings } = await supabase
-    .from("project_visibility_settings")
-    .select("*")
-    .eq("project_id", projectId)
-    .single();
+  let settings: Record<string, boolean> = {};
 
-  if (!settings) {
-    notFound();
+  try {
+    const { data, error } = await supabase
+      .from("project_visibility_settings")
+      .select("*")
+      .eq("project_id", projectId)
+      .single();
+
+    if (error || !data) {
+      throw new Error(
+        friendlyDbError(error, "Couldn't load transparency settings. Please try again.")
+      );
+    }
+
+    settings = data as Record<string, boolean>;
+  } catch (error) {
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load transparency settings">
+          {error instanceof Error
+            ? error.message
+            : "Something went wrong. Please refresh the page and try again."}
+        </ErrorBanner>
+      </div>
+    );
   }
 
   return (

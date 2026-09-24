@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { publishDocument } from "./actions";
 import type { DocumentItem } from "./document-list";
 
@@ -57,9 +58,7 @@ export function PublishDocumentDialog({
           project&apos;s Documents visibility is enabled.
         </p>
 
-        {error && (
-          <p className="mt-3 text-sm text-red-600 dark:text-red-400">{error}</p>
-        )}
+        {error && <ErrorBanner>{error}</ErrorBanner>}
 
         <div className="mt-5 flex justify-end gap-2">
           <Button

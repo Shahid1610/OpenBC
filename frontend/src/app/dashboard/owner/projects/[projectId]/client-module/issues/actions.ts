@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 const VALID_PRIORITIES = ["low", "medium", "high", "urgent"] as const;
 const VALID_ISSUE_STATUSES = ["open", "in_progress", "resolved", "closed"] as const;
@@ -95,7 +96,7 @@ export async function createIssue(
     .single();
 
   if (insertError) {
-    return { success: false, error: insertError.message };
+    return { success: false, error: friendlyDbError(insertError, "Couldn't create the issue. Please try again.") };
   }
 
   return { success: true, issue_id: issue.id };
@@ -156,7 +157,7 @@ export async function updateIssue(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the issue. Please try again.") };
   }
 
   return { success: true };

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import {
   VISIBILITY_COLORS,
   formatDateTime,
@@ -150,9 +151,7 @@ export function MediaDetailDialog({
             </div>
           </div>
 
-          {error && (
-            <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
-          )}
+          {error && <ErrorBanner>{error}</ErrorBanner>}
         </div>
 
         {/* Actions */}

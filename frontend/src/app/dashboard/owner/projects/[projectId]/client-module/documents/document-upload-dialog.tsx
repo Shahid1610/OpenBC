@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import {
   DOCUMENT_CATEGORIES,
   CATEGORY_LABELS,
@@ -175,24 +176,7 @@ export function DocumentUploadDialog({
             </div>
           )}
 
-          {error && (
-            <div className="flex items-center gap-2 p-2 bg-red-50 dark:bg-red-900/20 rounded-lg">
-              <svg
-                className="h-4 w-4 text-red-600 shrink-0"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
-              <span className="text-xs text-destructive">{error}</span>
-            </div>
-          )}
+          {error && <ErrorBanner>{error}</ErrorBanner>}
 
           <div>
             <label className="text-sm font-medium mb-1 block">Category</label>

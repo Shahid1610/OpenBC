@@ -1,6 +1,7 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError, friendlyStorageError } from "@/lib/server/friendly-errors";
 
 const MEDIA_BUCKET = "project-media";
 
@@ -75,7 +76,7 @@ export async function toggleMediaVisibility(
     .eq("project_id", projectId);
 
   if (updateError) {
-    return { success: false, error: updateError.message };
+    return { success: false, error: friendlyDbError(updateError, "Couldn't update the media visibility. Please try again.") };
   }
 
   return { success: true };
@@ -106,7 +107,7 @@ export async function deleteMedia(
     .eq("project_id", projectId);
 
   if (deleteError) {
-    return { success: false, error: deleteError.message };
+    return { success: false, error: friendlyDbError(deleteError, "Couldn't delete the media. Please try again.") };
   }
 
   if (media.storage_path) {
@@ -117,7 +118,7 @@ export async function deleteMedia(
     if (storageError) {
       return {
         success: false,
-        error: `Media metadata deleted but storage cleanup failed: ${storageError.message}`,
+        error: `Media metadata deleted but storage cleanup failed: ${friendlyStorageError(storageError)}`,
       };
     }
   }

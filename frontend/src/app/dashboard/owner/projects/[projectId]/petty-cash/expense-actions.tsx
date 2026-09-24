@@ -9,6 +9,7 @@ import {
   deletePettyCashExpense,
   updatePettyCashExpense,
 } from "./actions"
+import { categories } from "./constants"
 
 type Expense = {
   id: string
@@ -22,29 +23,6 @@ type Props = {
   projectId: string
   expense: Expense
 }
-
-const categories = [
-  {
-    value: "refreshments",
-    label: "Refreshments",
-  },
-  {
-    value: "travel",
-    label: "Travel",
-  },
-  {
-    value: "office",
-    label: "Office",
-  },
-  {
-    value: "site_supplies",
-    label: "Site Supplies",
-  },
-  {
-    value: "communication",
-    label: "Communication",
-  },
-]
 
 export default function ExpenseActions({
   projectId,

@@ -1,8 +1,15 @@
 import { redirect, notFound } from "next/navigation";
 
 import { createClient } from "@/lib/supabase/server";
+import { ErrorBanner } from "@/components/ui/error-banner";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
-import AttendanceDashboard from "./attendance-dashboard";
+import AttendanceDashboard, {
+  type Worker,
+  type Project,
+  type Assignment,
+  type Crew,
+} from "./attendance-dashboard";
 
 type PageProps = {
   params: Promise<{
@@ -68,13 +75,48 @@ export default async function AttendancePage({ params }: PageProps) {
     .maybeSingle();
 
   if (projectError) {
-    throw new Error(`Failed to load project: ${projectError.message}`);
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load attendance">
+          {friendlyDbError(projectError, "Failed to load the project.")}
+        </ErrorBanner>
+      </div>
+    );
   }
 
   if (!project) {
     notFound();
   }
 
+  let workers: Worker[] = [];
+  let assignments: Assignment[] = [];
+  let projects: Project[] = [];
+  let crews: Crew[] = [];
+  let assignedRows: Array<{
+    crew_id: string;
+    project_id: string;
+    assigned_headcount: number;
+    is_active: boolean;
+    assigned_at: string;
+    unassigned_at: string | null;
+    crew: unknown;
+  }> = [];
+  let existingAttendance: Array<{
+    id: string;
+    worker_id: string;
+    project_id: string;
+    phase_id: string | null;
+    attendance_date: string;
+    status: "present" | "absent" | "half_day";
+    hours_worked: number | null;
+    overtime_hours: number;
+    marked_by: string | null;
+  }> = [];
+  let today = "";
+  let phases: Array<{ id: string; name: string }> = [];
+  let standardHoursPerDay = 8;
+
+  try {
   /*
    * ---------------------------------------------------------
    * ALL ORGANIZATION WORKERS
@@ -84,7 +126,7 @@ export default async function AttendancePage({ params }: PageProps) {
    * ---------------------------------------------------------
    */
 
-  const { data: workers, error: workersError } = await supabase
+  const { data: workersResult, error: workersError } = await supabase
     .from("workers")
     .select(
       `
@@ -104,8 +146,10 @@ export default async function AttendancePage({ params }: PageProps) {
     .order("full_name", { ascending: true });
 
   if (workersError) {
-    throw new Error(`Failed to load workers: ${workersError.message}`);
+    throw new Error(friendlyDbError(workersError, "Failed to load workers."));
   }
+
+  workers = workersResult ?? [];
 
   /*
    * ---------------------------------------------------------
@@ -117,16 +161,7 @@ export default async function AttendancePage({ params }: PageProps) {
    * ---------------------------------------------------------
    */
 
-  const orgWorkerIds = (workers ?? []).map((w) => w.id);
-
-  let assignments: Array<{
-    id: string;
-    worker_id: string;
-    project_id: string;
-    is_active: boolean;
-    assigned_at: string;
-    unassigned_at: string | null;
-  }> = [];
+  const orgWorkerIds = workers.map((w) => w.id);
 
   if (orgWorkerIds.length > 0) {
     const { data: allAssignments, error: assignmentsError } = await supabase
@@ -146,11 +181,11 @@ export default async function AttendancePage({ params }: PageProps) {
 
     if (assignmentsError) {
       throw new Error(
-        `Failed to load worker assignments: ${assignmentsError.message}`,
+        friendlyDbError(assignmentsError, "Failed to load worker assignments."),
       );
     }
 
-    assignments = allAssignments ?? [];
+    assignments = (allAssignments ?? []) as Assignment[];
   }
 
   /*
@@ -162,7 +197,7 @@ export default async function AttendancePage({ params }: PageProps) {
    * ---------------------------------------------------------
    */
 
-  const { data: projects, error: projectsError } = await supabase
+  const { data: projectsResult, error: projectsError } = await supabase
     .from("projects")
     .select(
       `
@@ -175,8 +210,10 @@ export default async function AttendancePage({ params }: PageProps) {
     .order("name", { ascending: true });
 
   if (projectsError) {
-    throw new Error(`Failed to load projects: ${projectsError.message}`);
+    throw new Error(friendlyDbError(projectsError, "Failed to load projects."));
   }
+
+  projects = projectsResult ?? [];
 
   /*
    * ---------------------------------------------------------
@@ -187,7 +224,7 @@ export default async function AttendancePage({ params }: PageProps) {
    * ---------------------------------------------------------
    */
 
-  const { data: assignedRows } = await supabase
+  const { data: assignedRowsResult } = await supabase
     .from("contractor_crew_project_assignments")
     .select(`
       crew_id,
@@ -208,6 +245,8 @@ export default async function AttendancePage({ params }: PageProps) {
     `)
     .eq("project_id", projectId)
     .order("assigned_at", { ascending: false });
+
+  assignedRows = assignedRowsResult ?? [];
 
   const { data: directCrews } = await supabase
     .from("contractor_crews")
@@ -264,7 +303,7 @@ export default async function AttendancePage({ params }: PageProps) {
     }
   }
 
-  const crews = Array.from(crewMap.values()).sort((a, b) =>
+  crews = Array.from(crewMap.values()).sort((a, b) =>
     a.company_name.localeCompare(b.company_name),
   );
 
@@ -279,7 +318,7 @@ export default async function AttendancePage({ params }: PageProps) {
    * ---------------------------------------------------------
    */
 
-  const today = new Date().toISOString().slice(0, 10);
+  today = new Date().toISOString().slice(0, 10);
 
   /*
    * ---------------------------------------------------------
@@ -297,24 +336,12 @@ export default async function AttendancePage({ params }: PageProps) {
 
   const activeWorkerIds = [
     ...new Set(
-      (assignments ?? [])
+      assignments
         .filter((a) => a.project_id === projectId)
         .map((assignment) => assignment.worker_id)
         .filter(Boolean),
     ),
   ];
-
-  let existingAttendance: Array<{
-    id: string;
-    worker_id: string;
-    project_id: string;
-    phase_id: string | null;
-    attendance_date: string;
-    status: "present" | "absent" | "half_day";
-    hours_worked: number | null;
-    overtime_hours: number;
-    marked_by: string | null;
-  }> = [];
 
   if (activeWorkerIds.length > 0) {
     const { data: attendance, error: attendanceError } = await supabase
@@ -337,7 +364,7 @@ export default async function AttendancePage({ params }: PageProps) {
 
     if (attendanceError) {
       throw new Error(
-        `Failed to load today's attendance: ${attendanceError.message}`,
+        friendlyDbError(attendanceError, "Failed to load today's attendance."),
       );
     }
 
@@ -350,11 +377,13 @@ export default async function AttendancePage({ params }: PageProps) {
    * ---------------------------------------------------------
    */
 
-  const { data: phases } = await supabase
+  const { data: phasesResult } = await supabase
     .from("phases")
     .select("id, name")
     .eq("project_id", projectId)
     .order("name", { ascending: true });
+
+  phases = phasesResult ?? [];
 
   /*
    * ---------------------------------------------------------
@@ -368,11 +397,23 @@ export default async function AttendancePage({ params }: PageProps) {
     .eq("organization_id", organizationId)
     .maybeSingle();
 
-  const standardHoursPerDay =
+  standardHoursPerDay =
     typeof labourSettings?.standard_hours_per_day === "number" &&
     labourSettings.standard_hours_per_day > 0
       ? labourSettings.standard_hours_per_day
       : 8;
+
+  } catch (error) {
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load attendance">
+          {error instanceof Error
+            ? error.message
+            : "Something went wrong. Please refresh the page and try again."}
+        </ErrorBanner>
+      </div>
+    );
+  }
 
   /*
    * ---------------------------------------------------------
@@ -385,23 +426,21 @@ export default async function AttendancePage({ params }: PageProps) {
       project={project}
       projectId={projectId}
       organizationId={organizationId}
-      workers={workers ?? []}
-      assignments={assignments ?? []}
-      projects={projects ?? []}
-      crews={crews ?? []}
-      crewAssignments={
-        (assignedRows ?? []).map((r) => ({
-          crew_id: r.crew_id,
-          project_id: r.project_id,
-          assigned_headcount: r.assigned_headcount,
-          is_active: r.is_active,
-          assigned_at: r.assigned_at,
-          unassigned_at: r.unassigned_at,
-        }))
-      }
+      workers={workers}
+      assignments={assignments}
+      projects={projects}
+      crews={crews}
+      crewAssignments={assignedRows.map((r) => ({
+        crew_id: r.crew_id,
+        project_id: r.project_id,
+        assigned_headcount: r.assigned_headcount,
+        is_active: r.is_active,
+        assigned_at: r.assigned_at,
+        unassigned_at: r.unassigned_at,
+      }))}
       existingAttendance={existingAttendance}
       initialAttendanceDate={today}
-      phases={phases ?? []}
+      phases={phases}
       standardHoursPerDay={standardHoursPerDay}
     />
   );

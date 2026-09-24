@@ -149,10 +149,16 @@ const MODULE_ORDER = [
   "fuel-log",
   "boq",
   "phases-milestones",
-  "estimation",
   "cost-control",
   "petty-cash",
+  "media",
 ]
+
+/*
+ * Module keys with no project-scope route (removed/dead) that must never
+ * render in the sidebar even if still enabled in the `modules` catalog.
+ */
+const UNROUTED_MODULES = new Set(["estimation"])
 
 /*
  * Modules whose sidebar section should be forced regardless of the category
@@ -183,7 +189,6 @@ const MODULE_ICONS: Record<string, TablerIcon> = {
   attendance: IconCalendarStats,
   "fuel-log": IconGauge,
   boq: IconCalculator,
-  estimation: IconBallpen,
   "cost-control": IconCash,
   "petty-cash": IconCash,
 }
@@ -337,6 +342,7 @@ export function Sidebar({
   ======================================================= */
 
   const enabledErpModules = enabledModules
+    .filter((module) => !UNROUTED_MODULES.has(module.key))
     .filter((module) => effectiveModuleCategory(module) === "erp")
     .sort(
       (a, b) =>

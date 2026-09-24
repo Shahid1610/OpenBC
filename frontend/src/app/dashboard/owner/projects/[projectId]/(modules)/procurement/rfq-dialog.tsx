@@ -108,7 +108,7 @@ export function RfqDialog({
     if (!rfqData?.id) return;
     const data = await getRfqByIdAction(projectId, rfqData.id);
     if (data) setRfqData(data);
-  }, [rfqData?.id, projectId]);
+  }, [rfqData, projectId]);
 
   if (!open) return null;
 

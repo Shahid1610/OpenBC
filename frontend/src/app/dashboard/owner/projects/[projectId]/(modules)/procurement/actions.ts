@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 import { hasModulePermission } from "@/lib/server/modules/permissions";
 import type {
   ProcurementData,
@@ -44,7 +45,7 @@ async function getAuthContext(projectId?: string) {
     .eq("status", "active");
 
   if (membershipError) {
-    throw new Error(`Failed to verify organization membership: ${membershipError.message}`);
+    throw new Error(friendlyDbError(membershipError, "Failed to verify organization membership."));
   }
 
   if (!memberships || memberships.length === 0) {
@@ -62,7 +63,7 @@ async function getAuthContext(projectId?: string) {
       .maybeSingle();
 
     if (projectError) {
-      throw new Error(`Failed to verify project: ${projectError.message}`);
+      throw new Error(friendlyDbError(projectError, "Failed to verify the project."));
     }
 
     if (!proj) {
@@ -133,7 +134,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .order("created_at", { ascending: false });
 
   if (mrError) {
-    console.error("Error loading material requests:", mrError);
+    throw new Error(friendlyDbError(mrError, "Failed to load material requests."));
   }
 
   const rawMrs = mrData || [];
@@ -338,7 +339,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .order("created_at", { ascending: false });
 
   if (rfqError) {
-    console.error("Error loading RFQs:", JSON.stringify(rfqError));
+    throw new Error(friendlyDbError(rfqError, "Failed to load RFQs."));
   }
 
   // 3. Purchase Orders + items + vendor
@@ -356,7 +357,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .order("created_at", { ascending: false });
 
   if (poError) {
-    console.error("Error loading Purchase Orders:", poError);
+    throw new Error(friendlyDbError(poError, "Failed to load purchase orders."));
   }
 
   // 4. Goods Receipt Notes + items
@@ -377,7 +378,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .order("created_at", { ascending: false });
 
   if (grnError) {
-    console.error("Error loading GRNs:", grnError);
+    throw new Error(friendlyDbError(grnError, "Failed to load goods receipt notes."));
   }
 
   // 5. Vendor Invoices + vendor + PO
@@ -392,7 +393,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .order("invoice_date", { ascending: false });
 
   if (viError) {
-    console.error("Error loading vendor invoices:", viError);
+    throw new Error(friendlyDbError(viError, "Failed to load vendor invoices."));
   }
 
   // 6. Organization Vendors
@@ -403,7 +404,7 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .order("name", { ascending: true });
 
   if (vendorError) {
-    console.error("Error loading vendors:", vendorError);
+    throw new Error(friendlyDbError(vendorError, "Failed to load vendors."));
   }
 
   // Compute live metrics on vendors (business_volume, open_pos_count) per Master Schema line 204
@@ -428,15 +429,26 @@ export async function getProcurementData(projectId: string): Promise<Procurement
     .order("name", { ascending: true });
 
   if (materialError) {
-    console.error("Error loading materials:", materialError);
+    throw new Error(friendlyDbError(materialError, "Failed to load materials."));
   }
+
+  const today = new Date().toISOString().slice(0, 10);
+  const vendorInvoices: VendorInvoice[] = (viData || []).map((inv) => {
+    const raw = inv as unknown as VendorInvoice;
+    const isOverdue =
+      raw.status !== "paid" &&
+      raw.status !== "overdue" &&
+      !!raw.due_date &&
+      raw.due_date < today;
+    return isOverdue ? { ...raw, status: "overdue" as InvoiceStatus } : raw;
+  });
 
   return {
     materialRequests: enrichedMaterialRequests,
     rfqs: (rfqData || []) as unknown as Rfq[],
     purchaseOrders: (poData || []) as unknown as PurchaseOrder[],
     goodsReceiptNotes: (grnData || []) as unknown as GoodsReceiptNote[],
-    vendorInvoices: (viData || []) as unknown as VendorInvoice[],
+    vendorInvoices,
     vendors: vendorsWithMetrics,
     materials: (materialData || []) as unknown as Material[],
   };
@@ -493,7 +505,7 @@ export async function createMaterialRequest(
     .single();
 
   if (mrError) {
-    throw new Error(`Failed to create material request: ${mrError.message}`);
+    throw new Error(friendlyDbError(mrError, "Failed to create material request."));
   }
 
   // 2. Insert line items
@@ -509,7 +521,7 @@ export async function createMaterialRequest(
     .insert(lineItems);
 
   if (itemsError) {
-    throw new Error(`Failed to add material request items: ${itemsError.message}`);
+    throw new Error(friendlyDbError(itemsError, "Failed to add material request items."));
   }
 
   // 3. Record in canonical audit_logs
@@ -655,14 +667,21 @@ export async function approveMaterialRequestAction(
     throw new Error(`Cannot approve request in '${mr.status}' status. Only pending requests can be approved.`);
   }
 
-  // Update status to approved
-  const { error: updateError } = await supabase
+  // Update status to approved (conditional so concurrent approvals cannot both pass)
+  const { data: approvedRows, error: updateError } = await supabase
     .from("material_requests")
     .update({ status: "approved", updated_at: new Date().toISOString() })
-    .eq("id", requestId);
+    .eq("id", requestId)
+    .eq("project_id", projectId)
+    .eq("status", "pending")
+    .select("id");
 
   if (updateError) {
-    throw new Error(`Failed to approve material request: ${updateError.message}`);
+    throw new Error(friendlyDbError(updateError, "Failed to approve material request."));
+  }
+
+  if (!approvedRows || approvedRows.length === 0) {
+    return { success: true, message: "Request was already approved." };
   }
 
   // Log audit action
@@ -771,14 +790,21 @@ export async function rejectMaterialRequestAction(
     throw new Error(`Cannot reject request in '${mr.status}' status. Only pending requests can be rejected.`);
   }
 
-  // Update status to rejected
-  const { error: updateError } = await supabase
+  // Update status to rejected (conditional so concurrent rejections cannot both pass)
+  const { data: rejectedRows, error: updateError } = await supabase
     .from("material_requests")
     .update({ status: "rejected", updated_at: new Date().toISOString() })
-    .eq("id", requestId);
+    .eq("id", requestId)
+    .eq("project_id", projectId)
+    .eq("status", "pending")
+    .select("id");
 
   if (updateError) {
-    throw new Error(`Failed to reject material request: ${updateError.message}`);
+    throw new Error(friendlyDbError(updateError, "Failed to reject material request."));
+  }
+
+  if (!rejectedRows || rejectedRows.length === 0) {
+    return { success: true, message: "Request was already rejected." };
   }
 
   // Log audit action with reason
@@ -805,42 +831,6 @@ export async function rejectMaterialRequestAction(
 }
 
 /**
- * Action: Update Material Request status (approve, reject, fulfill)
- */
-export async function updateMaterialRequestStatus(
-  projectId: string,
-  requestId: string,
-  status: MaterialRequestStatus,
-  rejectionReason?: string
-) {
-  if (status === "approved") {
-    return approveMaterialRequestAction(projectId, requestId);
-  }
-  if (status === "rejected") {
-    return rejectMaterialRequestAction(
-      projectId,
-      requestId,
-      rejectionReason || "Rejected by authorized approver"
-    );
-  }
-
-  const { supabase } = await getOwnerContext(projectId);
-
-  const { error } = await supabase
-    .from("material_requests")
-    .update({ status, updated_at: new Date().toISOString() })
-    .eq("id", requestId)
-    .eq("project_id", projectId);
-
-  if (error) {
-    throw new Error(`Failed to update request status: ${error.message}`);
-  }
-
-  revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
-  return { success: true };
-}
-
-/**
  * Action: Create RFQ from Material Request or standalone
  */
 export async function createRfq(
@@ -860,6 +850,18 @@ export async function createRfq(
     throw new Error("At least one material item is required.");
   }
 
+  if (input.materialRequestId) {
+    const { data: linkedMr } = await supabase
+      .from("material_requests")
+      .select("id")
+      .eq("id", input.materialRequestId)
+      .eq("project_id", projectId)
+      .maybeSingle();
+    if (!linkedMr) {
+      throw new Error("Material request not found in this project.");
+    }
+  }
+
   // 1. Insert RFQ header
   const { data: rfq, error: rfqError } = await supabase
     .from("rfqs")
@@ -877,7 +879,7 @@ export async function createRfq(
     .single();
 
   if (rfqError) {
-    throw new Error(`Failed to create RFQ: ${rfqError.message}`);
+    throw new Error(friendlyDbError(rfqError, "Failed to create RFQ."));
   }
 
   // 2. Insert RFQ items
@@ -893,7 +895,7 @@ export async function createRfq(
     .insert(rfqItems);
 
   if (itemsError) {
-    throw new Error(`Failed to add RFQ items: ${itemsError.message}`);
+    throw new Error(friendlyDbError(itemsError, "Failed to add RFQ items."));
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
@@ -916,10 +918,30 @@ export async function recordRfqQuote(
     items: { rfqItemId: string; unitPrice: number; billPrice?: number | null }[];
   }
 ) {
-  const { supabase, user } = await getOwnerContext(projectId);
+  const { supabase, user, organizationId } = await getOwnerContext(projectId);
 
   if (!input.items || input.items.length === 0) {
     throw new Error("Quote must include item pricing.");
+  }
+
+  const { data: quoteRfq } = await supabase
+    .from("rfqs")
+    .select("id")
+    .eq("id", rfqId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (!quoteRfq) {
+    throw new Error("RFQ not found in this project.");
+  }
+
+  const { data: quoteVendor } = await supabase
+    .from("vendors")
+    .select("id")
+    .eq("id", vendorId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  if (!quoteVendor) {
+    throw new Error("Vendor not found in your organization.");
   }
 
   // Resolve RFQ item quantities so line totals can be computed
@@ -929,7 +951,7 @@ export async function recordRfqQuote(
     .eq("rfq_id", rfqId);
 
   if (rfqItemsError) {
-    throw new Error(`Failed to load RFQ items: ${rfqItemsError.message}`);
+    throw new Error(friendlyDbError(rfqItemsError, "Failed to load RFQ items."));
   }
 
   const qtyById = new Map(
@@ -983,7 +1005,7 @@ export async function recordRfqQuote(
     .single();
 
   if (quoteError) {
-    throw new Error(`Failed to record quote: ${quoteError.message}`);
+    throw new Error(friendlyDbError(quoteError, "Failed to record quote."));
   }
 
   // 2. Insert Quote items
@@ -993,7 +1015,7 @@ export async function recordRfqQuote(
     .upsert(quoteItems, { onConflict: "quote_id,rfq_item_id" });
 
   if (itemsError) {
-    throw new Error(`Failed to record quote items: ${itemsError.message}`);
+    throw new Error(friendlyDbError(itemsError, "Failed to record quote items."));
   }
 
   // Update invitation status to 'quoted'
@@ -1069,35 +1091,45 @@ export async function awardRfqQuote(
       )
     `)
     .eq("id", quoteId)
+    .eq("rfq_id", rfqId)
     .single();
 
   if (quoteError || !quote) {
-    throw new Error(`Quote not found: ${quoteError?.message}`);
+    throw new Error(friendlyDbError(quoteError, "Quote not found."));
   }
 
-  // 2. Set awarded_quote_id on RFQ and set status = 'awarded'
-  const { error: rfqUpdateError } = await supabase
+  if ((quote.rfq as unknown as { project_id?: string } | null)?.project_id !== projectId) {
+    throw new Error("Quote does not belong to this project.");
+  }
+
+  // 2. Atomically claim the award; only the first caller creates the PO.
+  const { data: awardedRfq, error: rfqUpdateError } = await supabase
     .from("rfqs")
     .update({
       awarded_quote_id: quoteId,
       status: "awarded",
       updated_at: new Date().toISOString(),
     })
-    .eq("id", rfqId);
+    .eq("id", rfqId)
+    .eq("project_id", projectId)
+    .is("awarded_quote_id", null)
+    .select("id");
 
   if (rfqUpdateError) {
-    throw new Error(`Failed to award RFQ: ${rfqUpdateError.message}`);
+    throw new Error(friendlyDbError(rfqUpdateError, "Failed to award RFQ."));
   }
 
-  // 2.5. Simple purchase: prevent duplicate PO if already created (one-time quote flow)
-  const { data: existingPo } = await supabase
-    .from("purchase_orders")
-    .select("id, po_number")
-    .eq("rfq_id", rfqId)
-    .single();
-  if (existingPo && existingPo.id) {
-    revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
-    return { success: true, poId: existingPo.id, poNumber: existingPo.po_number };
+  if (!awardedRfq || awardedRfq.length === 0) {
+    const { data: existingPo } = await supabase
+      .from("purchase_orders")
+      .select("id, po_number")
+      .eq("rfq_id", rfqId)
+      .maybeSingle();
+    if (existingPo && existingPo.id) {
+      revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
+      return { success: true, poId: existingPo.id, poNumber: existingPo.po_number };
+    }
+    throw new Error("This RFQ has already been awarded.");
   }
 
   // 3. Generate Purchase Order
@@ -1119,7 +1151,7 @@ export async function awardRfqQuote(
     .single();
 
   if (poError) {
-    throw new Error(`Failed to generate Purchase Order: ${poError.message}`);
+    throw new Error(friendlyDbError(poError, "Failed to generate purchase order."));
   }
 
   // 4. Generate Purchase Order items from quote (cost basis)
@@ -1141,7 +1173,7 @@ export async function awardRfqQuote(
       .insert(poItems);
 
     if (poItemsError) {
-      throw new Error(`Failed to add PO items: ${poItemsError.message}`);
+      throw new Error(friendlyDbError(poItemsError, "Failed to add purchase order items."));
     }
   }
 
@@ -1151,6 +1183,14 @@ export async function awardRfqQuote(
 /**
  * Action: Update Purchase Order status (approved, in_transit, delivered, cancelled)
  */
+const PO_STATUS_TRANSITIONS: Record<PurchaseOrderStatus, PurchaseOrderStatus[]> = {
+  pending: ["approved", "cancelled"],
+  approved: ["in_transit", "delivered", "cancelled"],
+  in_transit: ["delivered", "cancelled"],
+  delivered: [],
+  cancelled: [],
+};
+
 export async function updatePurchaseOrderStatus(
   projectId: string,
   poId: string,
@@ -1158,14 +1198,40 @@ export async function updatePurchaseOrderStatus(
 ) {
   const { supabase } = await getOwnerContext(projectId);
 
-  const { error } = await supabase
+  const { data: po, error: fetchError } = await supabase
+    .from("purchase_orders")
+    .select("status")
+    .eq("id", poId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+
+  if (fetchError || !po) {
+    throw new Error("Purchase order not found in this project.");
+  }
+
+  const current = po.status as PurchaseOrderStatus;
+  if (current === status) {
+    return { success: true };
+  }
+
+  if (!(PO_STATUS_TRANSITIONS[current] ?? []).includes(status)) {
+    throw new Error(`Cannot change purchase order status from '${current}' to '${status}'.`);
+  }
+
+  const { data: updated, error } = await supabase
     .from("purchase_orders")
     .update({ status, updated_at: new Date().toISOString() })
     .eq("id", poId)
-    .eq("project_id", projectId);
+    .eq("project_id", projectId)
+    .eq("status", current)
+    .select("id");
 
   if (error) {
-    throw new Error(`Failed to update Purchase Order: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to update purchase order."));
+  }
+
+  if (!updated || updated.length === 0) {
+    throw new Error("Purchase order status changed by someone else. Please refresh and try again.");
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
@@ -1252,6 +1318,16 @@ export async function recordGoodsReceipt(
     throw new Error("GRN must include received items.");
   }
 
+  const { data: grnPo } = await supabase
+    .from("purchase_orders")
+    .select("id")
+    .eq("id", input.purchaseOrderId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (!grnPo) {
+    throw new Error("Purchase order not found in this project.");
+  }
+
   // Guard: received quantity cannot exceed what's still outstanding on the PO item
   for (const item of input.items) {
     const qty = Number(item.receivedQuantity);
@@ -1261,7 +1337,12 @@ export async function recordGoodsReceipt(
       .from("purchase_order_items")
       .select("quantity, material_id")
       .eq("id", item.purchaseOrderItemId)
-      .single();
+      .eq("purchase_order_id", input.purchaseOrderId)
+      .maybeSingle();
+
+    if (!poiRow) {
+      throw new Error("Received item does not belong to this purchase order.");
+    }
 
     const ordered = Number(poiRow?.quantity) || 0;
     const { data: grnForItem } = await supabase
@@ -1298,7 +1379,7 @@ export async function recordGoodsReceipt(
     .single();
 
   if (grnError) {
-    throw new Error(`Failed to create GRN: ${grnError.message}`);
+    throw new Error(friendlyDbError(grnError, "Failed to create GRN."));
   }
 
   // 2. Insert GRN items
@@ -1316,7 +1397,7 @@ export async function recordGoodsReceipt(
     .insert(grnItems);
 
   if (itemsError) {
-    throw new Error(`Failed to add GRN items: ${itemsError.message}`);
+    throw new Error(friendlyDbError(itemsError, "Failed to add GRN items."));
   }
 
   await syncPurchaseOrderStatuses(projectId, input.purchaseOrderId);
@@ -1325,7 +1406,8 @@ export async function recordGoodsReceipt(
   await supabase
     .from("purchase_orders")
     .update({ status: "delivered", updated_at: new Date().toISOString() })
-    .eq("id", input.purchaseOrderId);
+    .eq("id", input.purchaseOrderId)
+    .eq("project_id", projectId);
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
   return { success: true, grnId: grn.id, grnNumber: grn.grn_number };
@@ -1348,42 +1430,48 @@ export async function recordVendorInvoice(
     notes?: string | null;
   }
 ) {
-  const { supabase } = await getOwnerContext(projectId);
+  const { supabase, organizationId } = await getOwnerContext(projectId);
 
-  // Auto-generate a unique per-vendor invoice number when requested
+  const { data: poRow } = await supabase
+    .from("purchase_orders")
+    .select("total_amount")
+    .eq("id", input.purchaseOrderId)
+    .eq("project_id", projectId)
+    .maybeSingle();
+  if (!poRow) {
+    throw new Error("Purchase order not found in this project.");
+  }
+
+  const { data: vendorRow } = await supabase
+    .from("vendors")
+    .select("id, name")
+    .eq("id", input.vendorId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+  if (!vendorRow) {
+    throw new Error("Vendor not found in your organization.");
+  }
+
+  // Auto-generate a unique invoice number atomically via the DB sequence
   let invoiceNumber = input.invoiceNumber?.trim() || "";
   if (!invoiceNumber && input.autoInvoiceNumber) {
-    const { data: vendorRow } = await supabase
-      .from("vendors")
-      .select("name")
-      .eq("id", input.vendorId)
-      .single();
-    const code =
-      (vendorRow?.name || "VND").replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 6) || "VND";
-    const { data: existing } = await supabase
-      .from("vendor_invoices")
-      .select("invoice_number")
-      .eq("vendor_id", input.vendorId);
-    const used = new Set((existing || []).map((r) => r.invoice_number as string));
-    let seq = 1;
-    let candidate = `INV-${code}-${String(seq).padStart(3, "0")}`;
-    while (used.has(candidate)) {
-      seq += 1;
-      candidate = `INV-${code}-${String(seq).padStart(3, "0")}`;
+    const { data: generated, error: numError } = await supabase.rpc(
+      "next_sequence_number",
+      { p_org_id: organizationId, p_type: "invoice" }
+    );
+
+    if (numError || !generated) {
+      throw new Error("Unable to generate an invoice number. Please try again.");
     }
-    invoiceNumber = candidate;
+
+    invoiceNumber = generated as string;
   }
 
   // Vendor bills for the full value of the goods; default the invoice amount to
   // the PO total when it isn't supplied from the UI.
   let invoiceAmount = Number(input.amount);
   if (!invoiceAmount || invoiceAmount <= 0) {
-    const { data: poRow } = await supabase
-      .from("purchase_orders")
-      .select("total_amount")
-      .eq("id", input.purchaseOrderId)
-      .single();
-    invoiceAmount = Number(poRow?.total_amount) || 0;
+    invoiceAmount = Number(poRow.total_amount) || 0;
   }
 
   if (invoiceAmount <= 0) {
@@ -1415,7 +1503,7 @@ export async function recordVendorInvoice(
     .single();
 
   if (error) {
-    throw new Error(`Failed to record invoice: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to record invoice."));
   }
 
   await syncPurchaseOrderStatuses(projectId, input.purchaseOrderId);
@@ -1458,7 +1546,7 @@ export async function createVendor(
     .single();
 
   if (error) {
-    throw new Error(`Failed to create vendor: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to create vendor."));
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
@@ -1491,31 +1579,15 @@ export async function createMaterialAction(
     throw new Error("Unit of measure is required.");
   }
 
-  // Generate material code atomically or from count
-  const { data: seqData, error: seqError } = await supabase
-    .from("org_sequences")
-    .select("current_value")
-    .eq("organization_id", organizationId)
-    .eq("sequence_type", "material")
-    .maybeSingle();
+  // Generate material code atomically via the DB sequence
+  const { data: itemCode, error: codeError } = await supabase.rpc(
+    "generate_material_code",
+    { p_organization_id: organizationId }
+  );
 
-  let nextVal = 1;
-  if (!seqError && seqData) {
-    nextVal = (seqData.current_value ?? 0) + 1;
-    await supabase
-      .from("org_sequences")
-      .update({ current_value: nextVal })
-      .eq("organization_id", organizationId)
-      .eq("sequence_type", "material");
-  } else {
-    const { count } = await supabase
-      .from("materials")
-      .select("id", { count: "exact", head: true })
-      .eq("organization_id", organizationId);
-    nextVal = (count ?? 0) + 1;
+  if (codeError || !itemCode) {
+    throw new Error("Unable to generate a material code. Please try again.");
   }
-
-  const itemCode = `MAT-${String(nextVal).padStart(4, "0")}`;
 
   const { data: newMaterial, error: insertError } = await supabase
     .from("materials")
@@ -1536,7 +1608,7 @@ export async function createMaterialAction(
     .single();
 
   if (insertError) {
-    throw new Error(`Failed to create material: ${insertError.message}`);
+    throw new Error(friendlyDbError(insertError, "Failed to create material."));
   }
 
   const rawVendor = Array.isArray(newMaterial.preferred_vendor)
@@ -1577,7 +1649,7 @@ export async function updateMaterialAction(
     isActive?: boolean;
   }
 ) {
-  const { supabase } = await getOwnerContext(projectId);
+  const { supabase, organizationId } = await getOwnerContext(projectId);
 
   const name = input.name.trim();
   const unitOfMeasure = input.unitOfMeasure.trim();
@@ -1599,10 +1671,11 @@ export async function updateMaterialAction(
       preferred_vendor_id: input.preferredVendorId?.trim() ? input.preferredVendorId : null,
       is_active: input.isActive ?? true,
     })
-    .eq("id", materialId);
+    .eq("id", materialId)
+    .eq("organization_id", organizationId);
 
   if (error) {
-    throw new Error(`Failed to update material: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to update material."));
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);
@@ -1614,15 +1687,16 @@ export async function updateMaterialAction(
  * Keeps historical MRs/POs that reference it intact.
  */
 export async function deleteMaterialAction(projectId: string, materialId: string) {
-  const { supabase } = await getOwnerContext(projectId);
+  const { supabase, organizationId } = await getOwnerContext(projectId);
 
   const { error } = await supabase
     .from("materials")
     .update({ is_active: false })
-    .eq("id", materialId);
+    .eq("id", materialId)
+    .eq("organization_id", organizationId);
 
   if (error) {
-    throw new Error(`Failed to delete material: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to delete material."));
   }
 
   revalidatePath(`/dashboard/owner/projects/${projectId}/procurement`);

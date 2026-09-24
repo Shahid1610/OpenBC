@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import {
   createCommonWorker,
   updateCommonWorker,
@@ -162,6 +163,8 @@ export default function CommonAttendanceDashboard({
   standardHoursPerDay,
 }: Props) {
   const router = useRouter();
+
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // 4 Main Tabs: Default is Daily Attendance
   const [activeTab, setActiveTab] = useState<"daily" | "monthly" | "workers" | "crews">("daily");
@@ -918,6 +921,7 @@ export default function CommonAttendanceDashboard({
     if (!confirm("Are you sure you want to unassign this worker from their project? Historical attendance records will remain preserved.")) {
       return;
     }
+    setActionError(null);
     try {
       const res = await unassignCommonWorker(workerId);
       if (res.assignments) {
@@ -928,7 +932,7 @@ export default function CommonAttendanceDashboard({
       }
       router.refresh();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to unassign worker.");
+      setActionError(err instanceof Error ? err.message : "Failed to unassign worker.");
     }
   }
 
@@ -1105,6 +1109,7 @@ export default function CommonAttendanceDashboard({
     ) {
       return;
     }
+    setActionError(null);
     try {
       const res = await unassignCrewAllProjectsAction(crewId);
       if (res.crewAssignments) {
@@ -1115,7 +1120,7 @@ export default function CommonAttendanceDashboard({
       }
       router.refresh();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to unassign crew.");
+      setActionError(err instanceof Error ? err.message : "Failed to unassign crew.");
     }
   }
 
@@ -1174,6 +1179,8 @@ export default function CommonAttendanceDashboard({
 
   return (
     <div className="space-y-6">
+      {actionError && <ErrorBanner>{actionError}</ErrorBanner>}
+
       {/* Header */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b pb-4">
         <div>

@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
+import { formatAmount } from "./constants"
 
 type CategorySummary = {
   category: string
@@ -36,19 +37,6 @@ function getCategoryColor(
       category
     ] ?? "#64748b"
   )
-}
-
-function formatAmount(
-  amount: number
-) {
-  return new Intl.NumberFormat(
-    "en-IN",
-    {
-      style: "currency",
-      currency: "INR",
-      maximumFractionDigits: 2,
-    }
-  ).format(amount)
 }
 
 function formatCompactAmount(
@@ -195,10 +183,16 @@ export default function PettyCashTabs({
 
   const chartItems =
     useMemo(() => {
-      let currentAngle = 0
-
-      return sortedCategories.map(
-        (item) => {
+      return sortedCategories.reduce<
+        Array<
+          CategorySummary & {
+            percentage: number
+            startAngle: number
+            endAngle: number
+          }
+        >
+      >(
+        (acc, item) => {
           const percentage =
             totalAmount > 0
               ? item.total /
@@ -208,23 +202,24 @@ export default function PettyCashTabs({
           const angle =
             percentage * 360
 
-          const startAngle =
-            currentAngle
+          const prevEnd =
+            acc.length > 0
+              ? acc[acc.length - 1]
+                  .endAngle
+              : 0
 
-          const endAngle =
-            currentAngle +
-            angle
-
-          currentAngle =
-            endAngle
-
-          return {
-            ...item,
-            percentage,
-            startAngle,
-            endAngle,
-          }
-        }
+          return [
+            ...acc,
+            {
+              ...item,
+              percentage,
+              startAngle: prevEnd,
+              endAngle:
+                prevEnd + angle,
+            },
+          ]
+        },
+        []
       )
     }, [
       sortedCategories,

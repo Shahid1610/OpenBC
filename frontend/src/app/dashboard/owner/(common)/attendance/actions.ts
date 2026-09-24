@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
+import { friendlyDbError } from "@/lib/server/friendly-errors";
 
 export type AttendanceStatus = "present" | "absent" | "half_day";
 
@@ -127,7 +128,7 @@ function handleWorkerDbError(error: { message: string }): never {
   if (msg.includes("chk_workers_aadhaar_format")) {
     throw new Error("Aadhaar number must be exactly 12 digits.");
   }
-  throw new Error(`Worker operation failed: ${error.message}`);
+  throw new Error(friendlyDbError(error, "Worker operation failed."));
 }
 
 async function getOwnerContext() {
@@ -171,12 +172,10 @@ async function generateNextWorkerCode(
     .from("workers")
     .select("worker_code")
     .eq("organization_id", organizationId)
-    .like("worker_code", "W%")
-    .order("worker_code", { ascending: false })
-    .limit(100);
+    .like("worker_code", "W%");
 
   if (error) {
-    throw new Error(`Failed to generate worker code: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to generate worker code."));
   }
 
   let highestNumber = 0;
@@ -362,7 +361,7 @@ export async function assignCommonWorker(workerId: string, targetProjectId: stri
     .maybeSingle();
 
   if (assignmentError) {
-    throw new Error(`Failed to check existing assignment: ${assignmentError.message}`);
+    throw new Error(friendlyDbError(assignmentError, "Failed to check existing assignment."));
   }
 
   const today = getTodayCalendarDate();
@@ -385,7 +384,7 @@ export async function assignCommonWorker(workerId: string, targetProjectId: stri
       .eq("id", currentActive.id);
 
     if (deactError) {
-      throw new Error(`Failed to unassign worker from current project: ${deactError.message}`);
+      throw new Error(friendlyDbError(deactError, "Failed to unassign worker from current project."));
     }
 
     // Insert new assignment
@@ -409,7 +408,7 @@ export async function assignCommonWorker(workerId: string, targetProjectId: stri
         })
         .eq("id", currentActive.id);
 
-      throw new Error(`Failed to assign worker: ${insertError.message}`);
+      throw new Error(friendlyDbError(insertError, "Failed to assign worker."));
     }
 
     revalidatePath("/dashboard/owner/attendance");
@@ -441,7 +440,7 @@ export async function assignCommonWorker(workerId: string, targetProjectId: stri
     });
 
   if (insertError) {
-    throw new Error(`Failed to assign worker: ${insertError.message}`);
+    throw new Error(friendlyDbError(insertError, "Failed to assign worker."));
   }
 
   revalidatePath("/dashboard/owner/attendance");
@@ -501,7 +500,7 @@ export async function unassignCommonWorker(workerId: string) {
     .eq("id", activeAssignment.id);
 
   if (error) {
-    throw new Error(`Failed to unassign worker: ${error.message}`);
+    throw new Error(friendlyDbError(error, "Failed to unassign worker."));
   }
 
   revalidatePath("/dashboard/owner/attendance");
@@ -574,7 +573,7 @@ export async function createCommonCrew(input: CreateCrewInput) {
     ) {
       throw new Error("A contractor crew with this company name already exists for this project.");
     }
-    throw new Error(`Failed to create crew: ${insertError.message}`);
+    throw new Error(friendlyDbError(insertError, "Failed to create crew."));
   }
 
   // Also create initial assignment record if project was provided
@@ -654,7 +653,7 @@ export async function updateCommonCrew(input: UpdateCrewInput) {
     ) {
       throw new Error("A contractor crew with this company name already exists for this project.");
     }
-    throw new Error(`Failed to update crew: ${updateError.message}`);
+    throw new Error(friendlyDbError(updateError, "Failed to update crew."));
   }
 
   revalidatePath("/dashboard/owner/attendance");
@@ -1094,7 +1093,7 @@ export async function saveCommonDailyAttendance(input: {
       .eq("attendance_date", input.attendanceDate);
 
     if (exWError) {
-      throw new Error(`Failed to load existing worker attendance: ${exWError.message}`);
+      throw new Error(friendlyDbError(exWError, "Failed to load existing worker attendance."));
     }
 
     const exWMap = new Map<string, string>(); // `${worker_id}:${project_id}` -> record id
@@ -1120,7 +1119,7 @@ export async function saveCommonDailyAttendance(input: {
           .eq("id", existingRecordId);
 
         if (updErr) {
-          throw new Error(`Failed to update worker attendance: ${updErr.message}`);
+          throw new Error(friendlyDbError(updErr, "Failed to update worker attendance."));
         }
       } else {
         const { error: insErr } = await supabase
@@ -1136,16 +1135,22 @@ export async function saveCommonDailyAttendance(input: {
           });
 
         if (insErr) {
-          throw new Error(`Failed to record worker attendance: ${insErr.message}`);
+          throw new Error(friendlyDbError(insErr, "Failed to record worker attendance."));
         }
       }
     }
 
-    // Delete unreferenced split records for these workers on this date
+    // Delete unreferenced split records for these workers on this date,
+    // scoped to the projects included in this submission so a concurrent
+    // save for another project never drops the other project's rows.
+    const submittedProjectIds = new Set(validWorkerRows.map((r) => r.projectId));
     const submittedKeys = new Set(validWorkerRows.map((r) => `${r.workerId}:${r.projectId}`));
     const recordsToDelete: string[] = [];
     for (const r of existingWorkerRows ?? []) {
-      if (!submittedKeys.has(`${r.worker_id}:${r.project_id}`)) {
+      if (
+        submittedProjectIds.has(r.project_id) &&
+        !submittedKeys.has(`${r.worker_id}:${r.project_id}`)
+      ) {
         recordsToDelete.push(r.id);
       }
     }
@@ -1194,7 +1199,7 @@ export async function saveCommonDailyAttendance(input: {
       .eq("attendance_date", input.attendanceDate);
 
     if (exCError) {
-      throw new Error(`Failed to load existing crew attendance: ${exCError.message}`);
+      throw new Error(friendlyDbError(exCError, "Failed to load existing crew attendance."));
     }
 
     const exCMap = new Map<string, string>(); // `${crew_id}:${project_id}` -> record id
@@ -1222,7 +1227,7 @@ export async function saveCommonDailyAttendance(input: {
           .eq("id", existingRecordId);
 
         if (updErr) {
-          throw new Error(`Failed to update crew attendance: ${updErr.message}`);
+          throw new Error(friendlyDbError(updErr, "Failed to update crew attendance."));
         }
       } else {
         const { error: insErr } = await supabase
@@ -1238,7 +1243,7 @@ export async function saveCommonDailyAttendance(input: {
           });
 
         if (insErr) {
-          throw new Error(`Failed to record crew attendance: ${insErr.message}`);
+          throw new Error(friendlyDbError(insErr, "Failed to record crew attendance."));
         }
       }
     }
@@ -1404,7 +1409,7 @@ export async function getCommonMonthlyWorkerAttendance(year: number, month: numb
     .order("full_name", { ascending: true });
 
   if (workersError) {
-    throw new Error(`Failed to load workers: ${workersError.message}`);
+    throw new Error(friendlyDbError(workersError, "Failed to load workers."));
   }
 
   const workerIds = (workers ?? []).map((w) => w.id);
@@ -1428,7 +1433,7 @@ export async function getCommonMonthlyWorkerAttendance(year: number, month: numb
     .lte("attendance_date", endDate);
 
   if (attError) {
-    throw new Error(`Failed to load worker attendance: ${attError.message}`);
+    throw new Error(friendlyDbError(attError, "Failed to load worker attendance."));
   }
 
   // Group records by worker_id -> day (1..31) -> array of records
@@ -1622,7 +1627,7 @@ export async function getCommonMonthlyCrewAttendance(year: number, month: number
     .order("company_name", { ascending: true });
 
   if (crewsError) {
-    throw new Error(`Failed to load crews: ${crewsError.message}`);
+    throw new Error(friendlyDbError(crewsError, "Failed to load crews."));
   }
 
   const crewIds = (crews ?? []).map((c) => c.id);
@@ -1645,7 +1650,7 @@ export async function getCommonMonthlyCrewAttendance(year: number, month: number
     .lte("attendance_date", endDate);
 
   if (attError) {
-    throw new Error(`Failed to load crew attendance: ${attError.message}`);
+    throw new Error(friendlyDbError(attError, "Failed to load crew attendance."));
   }
 
   const recordsByCrew = new Map<

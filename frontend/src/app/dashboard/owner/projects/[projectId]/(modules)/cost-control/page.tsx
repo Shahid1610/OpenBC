@@ -1,5 +1,6 @@
 import { redirect, notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { ErrorBanner } from "@/components/ui/error-banner";
 import { getCostControlData } from "./actions";
 import { CostControlDashboard } from "./cost-control-dashboard";
 
@@ -58,7 +59,20 @@ export default async function CostControlPage({ params }: PageProps) {
   /*
    * 4. Load Cost Control Data
    */
-  const data = await getCostControlData(projectId);
+  let data: Awaited<ReturnType<typeof getCostControlData>>;
+  try {
+    data = await getCostControlData(projectId);
+  } catch (error) {
+    return (
+      <div className="p-4 md:p-6">
+        <ErrorBanner title="Couldn't load cost control">
+          {error instanceof Error
+            ? error.message
+            : "Something went wrong. Please refresh the page and try again."}
+        </ErrorBanner>
+      </div>
+    );
+  }
 
   return (
     <CostControlDashboard

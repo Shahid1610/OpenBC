@@ -20,6 +20,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ErrorBanner } from "@/components/ui/error-banner";
+import { Pagination } from "@/components/ui/pagination";
 import { MaterialRequestDialog } from "./material-request-dialog";
 import { RfqDialog } from "./rfq-dialog";
 import { PurchaseOrderDialog } from "./purchase-order-dialog";
@@ -33,7 +35,6 @@ import { MaterialEditDialog } from "./material-edit-dialog";
 import {
   approveMaterialRequestAction,
   rejectMaterialRequestAction,
-  getRfqByIdAction,
   deleteMaterialAction,
 } from "./actions";
 import type {
@@ -81,6 +82,14 @@ export function ProcurementDashboard({
   // Search & Filter
   const [searchQuery, setSearchQuery] = useState("");
 
+  // Client-side pagination per tab
+  const pageSize = 15;
+  const [requestsPage, setRequestsPage] = useState(1);
+  const [rfqsPage, setRfqsPage] = useState(1);
+  const [posPage, setPosPage] = useState(1);
+  const [materialsPage, setMaterialsPage] = useState(1);
+  const [vendorsPage, setVendorsPage] = useState(1);
+
   // Dialog Controls
   const [requestDialogOpen, setRequestDialogOpen] = useState(false);
   const [rfqDialogOpen, setRfqDialogOpen] = useState(false);
@@ -113,15 +122,19 @@ export function ProcurementDashboard({
   const [rejectionError, setRejectionError] = useState<string | null>(null);
   const [isRejecting, setIsRejecting] = useState(false);
 
+  // Inline action error
+  const [actionError, setActionError] = useState<string | null>(null);
+
   async function handleConfirmApprove() {
     if (!approvalMr) return;
     try {
       setIsApproving(true);
+      setActionError(null);
       await approveMaterialRequestAction(projectId, approvalMr.id);
       setApprovalMr(null);
       router.refresh();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to approve request");
+      setActionError(err instanceof Error ? err.message : "Failed to approve request");
     } finally {
       setIsApproving(false);
     }
@@ -154,10 +167,11 @@ export function ProcurementDashboard({
     }
     try {
       setDeletingMaterialId(m.id);
+      setActionError(null);
       await deleteMaterialAction(projectId, m.id);
       router.refresh();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : "Failed to delete material");
+      setActionError(err instanceof Error ? err.message : "Failed to delete material");
     } finally {
       setDeletingMaterialId(null);
     }
@@ -209,8 +223,44 @@ export function ProcurementDashboard({
     );
   });
 
+  const requestsTotalPages = Math.max(1, Math.ceil(filteredRequests.length / pageSize));
+  const requestsSafePage = Math.min(requestsPage, requestsTotalPages);
+  const visibleRequests = filteredRequests.slice(
+    (requestsSafePage - 1) * pageSize,
+    requestsSafePage * pageSize
+  );
+
+  const rfqsTotalPages = Math.max(1, Math.ceil(filteredRfqs.length / pageSize));
+  const rfqsSafePage = Math.min(rfqsPage, rfqsTotalPages);
+  const visibleRfqs = filteredRfqs.slice(
+    (rfqsSafePage - 1) * pageSize,
+    rfqsSafePage * pageSize
+  );
+
+  const posTotalPages = Math.max(1, Math.ceil(filteredPOs.length / pageSize));
+  const posSafePage = Math.min(posPage, posTotalPages);
+  const visiblePOs = filteredPOs.slice(
+    (posSafePage - 1) * pageSize,
+    posSafePage * pageSize
+  );
+
+  const materialsTotalPages = Math.max(1, Math.ceil(filteredMaterials.length / pageSize));
+  const materialsSafePage = Math.min(materialsPage, materialsTotalPages);
+  const visibleMaterials = filteredMaterials.slice(
+    (materialsSafePage - 1) * pageSize,
+    materialsSafePage * pageSize
+  );
+
+  const vendorsTotalPages = Math.max(1, Math.ceil(filteredVendors.length / pageSize));
+  const vendorsSafePage = Math.min(vendorsPage, vendorsTotalPages);
+  const visibleVendors = filteredVendors.slice(
+    (vendorsSafePage - 1) * pageSize,
+    vendorsSafePage * pageSize
+  );
+
   return (
     <div className="space-y-6">
+      {actionError && <ErrorBanner>{actionError}</ErrorBanner>}
       {/* 1. Header & Quick Actions */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -332,6 +382,11 @@ export function ProcurementDashboard({
                 onClick={() => {
                   setActiveTab(tab.key as typeof activeTab);
                   setSearchQuery("");
+                  setRequestsPage(1);
+                  setRfqsPage(1);
+                  setPosPage(1);
+                  setMaterialsPage(1);
+                  setVendorsPage(1);
                 }}
                 className={`gap-1.5 h-9 text-xs font-medium ${active ? "font-semibold shadow-xs" : ""}`}
               >
@@ -350,7 +405,14 @@ export function ProcurementDashboard({
           <Input
             placeholder={`Search ${activeTab}...`}
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setRequestsPage(1);
+              setRfqsPage(1);
+              setPosPage(1);
+              setMaterialsPage(1);
+              setVendorsPage(1);
+            }}
             className="pl-8 h-9 text-xs"
           />
         </div>
@@ -383,7 +445,7 @@ export function ProcurementDashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredRequests.map((mr) => (
+                  {visibleRequests.map((mr) => (
                     <tr key={mr.id} className="hover:bg-muted/20">
                       <td className="p-3 font-semibold text-foreground">
                         {mr.request_number || "MR-Pending"}
@@ -520,6 +582,12 @@ export function ProcurementDashboard({
               </table>
             </div>
           )}
+
+          <Pagination
+            page={requestsSafePage}
+            totalPages={requestsTotalPages}
+            onPageChange={setRequestsPage}
+          />
         </div>
       )}
 
@@ -546,7 +614,7 @@ export function ProcurementDashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredRfqs.map((rfq) => (
+                  {visibleRfqs.map((rfq) => (
                     <tr key={rfq.id} className="hover:bg-muted/20">
                       <td className="p-3 font-semibold">{rfq.rfq_number || "RFQ-Pending"}</td>
                       <td className="p-3 font-medium">{rfq.title}</td>
@@ -602,6 +670,12 @@ export function ProcurementDashboard({
               </table>
             </div>
           )}
+
+          <Pagination
+            page={rfqsSafePage}
+            totalPages={rfqsTotalPages}
+            onPageChange={setRfqsPage}
+          />
         </div>
       )}
 
@@ -630,7 +704,7 @@ export function ProcurementDashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredPOs.map((po) => (
+                  {visiblePOs.map((po) => (
                     <tr key={po.id} className="hover:bg-muted/20">
                       <td className="p-3 font-semibold">{po.po_number || "PO-Pending"}</td>
                       <td className="p-3 font-medium">{po.vendor?.name || "Vendor"}</td>
@@ -671,6 +745,12 @@ export function ProcurementDashboard({
               </table>
             </div>
           )}
+
+          <Pagination
+            page={posSafePage}
+            totalPages={posTotalPages}
+            onPageChange={setPosPage}
+          />
         </div>
       )}
 
@@ -709,7 +789,7 @@ export function ProcurementDashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredMaterials.map((m) => (
+                  {visibleMaterials.map((m) => (
                     <tr key={m.id} className="hover:bg-muted/20">
                       <td className="p-3 font-semibold text-foreground">{m.name}</td>
                       <td className="p-3 font-mono text-[11px] text-muted-foreground">{m.item_code}</td>
@@ -756,6 +836,12 @@ export function ProcurementDashboard({
               </table>
             </div>
           )}
+
+          <Pagination
+            page={materialsSafePage}
+            totalPages={materialsTotalPages}
+            onPageChange={setMaterialsPage}
+          />
         </div>
       )}
 
@@ -796,7 +882,7 @@ export function ProcurementDashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y dark:divide-zinc-800">
-                  {filteredVendors.map((v) => (
+                  {visibleVendors.map((v) => (
                     <tr key={v.id} className="hover:bg-muted/20">
                       <td className="p-3 font-semibold text-foreground">{v.name}</td>
                       <td className="p-3">
@@ -836,6 +922,12 @@ export function ProcurementDashboard({
               </table>
             </div>
           )}
+
+          <Pagination
+            page={vendorsSafePage}
+            totalPages={vendorsTotalPages}
+            onPageChange={setVendorsPage}
+          />
         </div>
       )}
 
@@ -846,20 +938,6 @@ export function ProcurementDashboard({
         projectId={projectId}
         materials={data.materials}
         vendors={data.vendors}
-        onRfqCreated={async (rfqId) => {
-          setRequestDialogOpen(false);
-          const found = data.rfqs.find((r) => r.id === rfqId);
-          if (found) {
-            setSelectedRfq(found);
-            setRfqDialogOpen(true);
-          } else {
-            const rfq = await getRfqByIdAction(projectId, rfqId);
-            if (rfq) {
-              setSelectedRfq(rfq);
-              setRfqDialogOpen(true);
-            }
-          }
-        }}
       />
 
       <MaterialCreateDialog

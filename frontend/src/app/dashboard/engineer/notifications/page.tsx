@@ -5,6 +5,7 @@ import { supabaseBrowser } from "@/lib/supabase/client"
 import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
+import { Pagination } from "@/components/ui/pagination"
 import {
   IconBell,
   IconBellOff,
@@ -18,20 +19,42 @@ import type { Tables } from "@/types/database"
 
 type Notification = Tables<"notifications">
 
+const PAGE_SIZE = 20
+
 export default function NotificationsPage() {
   const [notifications, setNotifications] = useState<Notification[]>([])
   const [loading, setLoading] = useState(true)
+  const [page, setPage] = useState(1)
+  const [totalPages, setTotalPages] = useState(1)
+  const [unreadTotal, setUnreadTotal] = useState(0)
 
   useEffect(() => {
-    fetchNotifications()
+    fetchNotifications(1)
   }, [])
 
-  async function fetchNotifications() {
+  async function fetchNotifications(targetPage: number) {
+    setLoading(true)
     const { data: { user } } = await supabaseBrowser.auth.getUser()
     if (!user) {
       setLoading(false)
       return
     }
+
+    const { count: total } = await supabaseBrowser
+      .from("notifications")
+      .select("id", { count: "exact", head: true })
+      .eq("recipient_user_id", user.id)
+      .eq("recipient_type", "site_engineer")
+
+    const { count: unread } = await supabaseBrowser
+      .from("notifications")
+      .select("id", { count: "exact", head: true })
+      .eq("recipient_user_id", user.id)
+      .eq("recipient_type", "site_engineer")
+      .is("read_at", null)
+
+    const pages = Math.max(1, Math.ceil((total ?? 0) / PAGE_SIZE))
+    const safePage = Math.min(Math.max(1, targetPage), pages)
 
     const { data, error } = await supabaseBrowser
       .from("notifications")
@@ -39,19 +62,31 @@ export default function NotificationsPage() {
       .eq("recipient_user_id", user.id)
       .eq("recipient_type", "site_engineer")
       .order("created_at", { ascending: false })
-      .limit(50)
+      .range((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE - 1)
 
     if (!error && data) {
       setNotifications(data)
     }
+    setTotalPages(pages)
+    setUnreadTotal(unread ?? 0)
+    setPage(safePage)
     setLoading(false)
   }
 
+  function handlePageChange(toPage: number) {
+    fetchNotifications(toPage)
+  }
+
   async function markAsRead(notificationId: string) {
+    const { data: { user } } = await supabaseBrowser.auth.getUser()
+    if (!user) return
+
     const { error } = await supabaseBrowser
       .from("notifications")
       .update({ read_at: new Date().toISOString() })
       .eq("id", notificationId)
+      .eq("recipient_user_id", user.id)
+      .eq("recipient_type", "site_engineer")
 
     if (!error) {
       setNotifications((prev) =>
@@ -63,16 +98,19 @@ export default function NotificationsPage() {
   }
 
   async function markAllAsRead() {
+    const { data: { user } } = await supabaseBrowser.auth.getUser()
+    if (!user) return
+
     const unreadIds = notifications
       .filter((n) => !n.read_at)
       .map((n) => n.id)
 
-    if (unreadIds.length === 0) return
-
     const { error } = await supabaseBrowser
       .from("notifications")
       .update({ read_at: new Date().toISOString() })
-      .in("id", unreadIds)
+      .eq("recipient_user_id", user.id)
+      .eq("recipient_type", "site_engineer")
+      .is("read_at", null)
 
     if (!error) {
       setNotifications((prev) =>
@@ -117,8 +155,6 @@ export default function NotificationsPage() {
     }
   }
 
-  const unreadCount = notifications.filter((n) => !n.read_at).length
-
   if (loading) {
     return (
       <div className="space-y-4">
@@ -132,16 +168,18 @@ export default function NotificationsPage() {
     )
   }
 
+  const unreadOnPage = notifications.filter((n) => !n.read_at).length
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
           <h2 className="text-2xl font-bold">Notifications</h2>
-          {unreadCount > 0 && (
-            <Badge variant="secondary">{unreadCount} unread</Badge>
+          {unreadTotal > 0 && (
+            <Badge variant="secondary">{unreadTotal} unread</Badge>
           )}
         </div>
-        {unreadCount > 0 && (
+        {unreadOnPage > 0 && (
           <Button variant="outline" size="sm" onClick={markAllAsRead}>
             <IconCheck className="h-4 w-4 mr-2" />
             Mark all as read
@@ -161,55 +199,65 @@ export default function NotificationsPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="space-y-2">
-          {notifications.map((notification) => {
-            const isUnread = !notification.read_at
+        <>
+          <div className="space-y-2">
+            {notifications.map((notification) => {
+              const isUnread = !notification.read_at
 
-            return (
-              <Card
-                key={notification.id}
-                className={isUnread ? "border-blue-200 dark:border-blue-800" : ""}
-              >
-                <CardContent className="p-4">
-                  <div className="flex items-start gap-4">
-                    <div className={`p-2 rounded-lg ${getNotificationColor(notification.type)}`}>
-                      {getNotificationIcon(notification.type)}
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className={`text-sm font-medium ${isUnread ? "" : "text-muted-foreground"}`}>
-                          {notification.title}
-                        </h3>
-                        {isUnread && (
-                          <div className="w-2 h-2 bg-blue-500 rounded-full shrink-0" />
-                        )}
+              return (
+                <Card
+                  key={notification.id}
+                  className={isUnread ? "border-blue-200 dark:border-blue-800" : ""}
+                >
+                  <CardContent className="p-4">
+                    <div className="flex items-start gap-4">
+                      <div className={`p-2 rounded-lg ${getNotificationColor(notification.type)}`}>
+                        {getNotificationIcon(notification.type)}
                       </div>
-                      {notification.body && (
-                        <p className="text-sm text-muted-foreground mt-1">
-                          {notification.body}
-                        </p>
-                      )}
-                      <p className="text-xs text-muted-foreground mt-2">
-                        {new Date(notification.created_at).toLocaleString()}
-                      </p>
-                    </div>
 
-                    {isUnread && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => markAsRead(notification.id)}
-                      >
-                        Mark read
-                      </Button>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-            )
-          })}
-        </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className={`text-sm font-medium ${isUnread ? "" : "text-muted-foreground"}`}>
+                            {notification.title}
+                          </h3>
+                          {isUnread && (
+                            <div className="w-2 h-2 bg-blue-500 rounded-full shrink-0" />
+                          )}
+                        </div>
+                        {notification.body && (
+                          <p className="text-sm text-muted-foreground mt-1">
+                            {notification.body}
+                          </p>
+                        )}
+                        <p className="text-xs text-muted-foreground mt-2">
+                          {new Date(notification.created_at).toLocaleString()}
+                        </p>
+                      </div>
+
+                      {isUnread && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => markAsRead(notification.id)}
+                        >
+                          Mark read
+                        </Button>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              )
+            })}
+          </div>
+
+          {totalPages > 1 && (
+            <Pagination
+              page={page}
+              totalPages={totalPages}
+              onPageChange={handlePageChange}
+            />
+          )}
+        </>
       )}
     </div>
   )
