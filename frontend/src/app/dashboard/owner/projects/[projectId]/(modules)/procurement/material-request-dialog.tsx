@@ -14,6 +14,8 @@ interface MaterialRequestDialogProps {
   projectId: string;
   materials: Material[];
   vendors: Vendor[];
+  onRfqCreated?: (rfqId: string) => void;
+  boqItem?: { id: string; description: string } | null;
 }
 
 interface MrLineItem {
@@ -35,6 +37,8 @@ export function MaterialRequestDialog({
   projectId,
   materials,
   vendors,
+  onRfqCreated,
+  boqItem,
 }: MaterialRequestDialogProps) {
   const [procurementPath, setProcurementPath] = useState<ProcurementPath>("full_sourcing");
   const [urgency, setUrgency] = useState<PriorityLevel>("medium");
@@ -167,6 +171,7 @@ export function MaterialRequestDialog({
         requiredBy: requiredBy || null,
         notes: notes || null,
         preferredVendorId: procurementPath === "simple_purchase" ? vendorId : null,
+        boqItemId: boqItem?.id || null,
         items: validItems.map((it) => ({
           materialId: it.materialId,
           quantity: Number(it.quantity),
@@ -209,6 +214,14 @@ export function MaterialRequestDialog({
           <CardContent className="space-y-4 pt-4 text-xs overflow-y-auto flex-1">
             {error && (
               <div className="rounded-md bg-destructive/10 p-2.5 text-xs text-destructive">{error}</div>
+            )}
+
+            {boqItem && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-amber-700 dark:text-amber-400">
+                <span className="text-sm leading-tight">
+                  Material request from BOQ: <span className="font-medium">{boqItem.description}</span>
+                </span>
+              </div>
             )}
 
             {/* Procurement Path */}

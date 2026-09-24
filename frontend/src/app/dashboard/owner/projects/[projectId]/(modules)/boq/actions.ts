@@ -9,6 +9,7 @@ import type {
   BoqSection,
   BoqItemProgress,
   BoqMaterial,
+  BoqProjectPhase,
   EstimateReference,
   BoqItemType,
   BoqItemKind,
@@ -16,6 +17,7 @@ import type {
   BoqCaptureCandidate,
   BoqCaptureApplication,
 } from "./types";
+import type { Material, Vendor } from "../procurement/types";
 
 /* ------------------------------------------------------------------ */
 /*  Auth context — mirrors cost-control/getAuthContext pattern         */
@@ -195,7 +197,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
   /* 4. Sections */
   const { data: sectionsData } = await supabase
     .from("boq_sections")
-    .select("id, project_id, category, sequence, agreed_amount, created_at")
+    .select("id, project_id, category, sequence, agreed_amount, phase_id, created_at")
     .eq("project_id", projectId)
     .order("sequence", { ascending: true });
 
@@ -207,9 +209,30 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
       category: row.category,
       sequence: row.sequence,
       agreed_amount: Number(row.agreed_amount),
+      phase_id: row.phase_id,
       created_at: row.created_at ?? "",
     })
   );
+
+  /* 4b. Project phases (for the per-section phase mapping control) */
+  const { data: phasesData } = await supabase
+    .from("phases")
+    .select("id, name, description, sequence")
+    .eq("project_id", projectId)
+    .order("sequence", { ascending: true });
+
+  const phases: BoqProjectPhase[] =
+    ((phasesData as Array<{
+      id: string;
+      name: string;
+      description: string | null;
+      sequence: number;
+    }> | null) ?? []).map((row) => ({
+      id: row.id,
+      name: row.name,
+      description: row.description,
+      sequence: row.sequence,
+    }));
 
   /* 5. Measurement logs (newest first) */
   const projectItemIds = new Set(typedItems.map((i) => i.id));
@@ -443,6 +466,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     logs,
     materials,
     inventoryMaterials,
+    phases,
     progressMap,
     estimate,
     currentUserId: user.id,
@@ -633,6 +657,49 @@ export async function deleteBoqItem(
     return { success: true };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to delete BOQ item.";
+    return { success: false, error: message };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Map a section to a phase — Owner only                             */
+/* ------------------------------------------------------------------ */
+/* Phase mapping is the input that makes BOQ work items become         */
+/* milestones. A plain UPDATE; the DB trigger (trg_sync_boq_section_   */
+/* phase) cascades it to every item in the section — no frontend       */
+/* writes to boq_items or milestones for this action.                  */
+
+export async function setSectionPhase(
+  projectId: string,
+  sectionId: string,
+  phaseId: string | null
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, isOwner } = await getAuthContext(projectId);
+
+    if (!isOwner) {
+      return {
+        success: false,
+        error: "Only project owners can map sections to phases.",
+      };
+    }
+
+    const { error } = await supabase
+      .from("boq_sections")
+      .update({ phase_id: phaseId })
+      .eq("id", sectionId)
+      .eq("project_id", projectId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+    revalidatePath(`/dashboard/owner/projects/${projectId}/phases-milestones`);
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to map section to phase.";
     return { success: false, error: message };
   }
 }
@@ -1210,6 +1277,7 @@ interface DbBoqSectionRow {
   category: string;
   sequence: number;
   agreed_amount: number | string;
+  phase_id: string | null;
   created_at?: string;
 }
 
@@ -1240,4 +1308,39 @@ function normalizeJoin<T>(val: T | T[] | null | undefined): T | null {
   if (!val) return null;
   if (Array.isArray(val)) return val[0] ?? null;
   return val;
+}
+
+/* ------------------------------------------------------------------ */
+/*  §8 handoff — context for the embedded Procurement Request dialog   */
+/* ------------------------------------------------------------------ */
+
+export async function getBoqRequestContext(projectId: string): Promise<{
+  materials: Material[];
+  vendors: Vendor[];
+}> {
+  const { supabase, organizationId } = await getAuthContext(projectId);
+
+  const [{ data: vendorData }, { data: materialData }] = await Promise.all([
+    supabase
+      .from("vendors")
+      .select(
+        "id, organization_id, vendor_code, name, category, contact_person, contact_email, contact_phone, gstin, rating, status, created_at, updated_at"
+      )
+      .eq("organization_id", organizationId)
+      .order("name", { ascending: true }),
+    supabase
+      .from("materials")
+      .select(
+        `id, organization_id, item_code, name, category, unit_of_measure, standard_unit_cost, description, is_active, created_at, updated_at, preferred_vendor_id,
+         preferred_vendor:vendors(id, name, category)`
+      )
+      .eq("organization_id", organizationId)
+      .eq("is_active", true)
+      .order("name", { ascending: true }),
+  ]);
+
+  return {
+    vendors: (vendorData ?? []) as Vendor[],
+    materials: (materialData ?? []) as unknown as Material[],
+  };
 }

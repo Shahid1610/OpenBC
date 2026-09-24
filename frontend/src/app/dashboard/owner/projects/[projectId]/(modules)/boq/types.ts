@@ -12,7 +12,15 @@ export interface BoqSection {
   category: string;
   sequence: number;
   agreed_amount: number;
+  phase_id: string | null;
   created_at: string;
+}
+
+export interface BoqProjectPhase {
+  id: string;
+  name: string;
+  description: string | null;
+  sequence: number;
 }
 
 export interface BoqMaterial {
@@ -87,6 +95,7 @@ export interface BoqDashboardData {
   logs: BoqMeasurementLog[];
   materials: BoqMaterial[];
   inventoryMaterials: BoqMaterial[];
+  phases: BoqProjectPhase[];
   progressMap: Record<string, BoqItemProgress>;
   estimate: EstimateReference | null;
   currentUserId: string;

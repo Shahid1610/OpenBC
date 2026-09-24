@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { IconX, IconTag, IconPackage, IconAlertTriangle } from "@tabler/icons-react";
-import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial } from "./types";
+import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial, BoqSection } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
 
 const WORK_KINDS: { value: BoqItemKind; label: string }[] = [
@@ -107,6 +107,7 @@ interface BoqItemDialogProps {
   projectId: string;
   sectionId: string;
   sectionName: string;
+  sections: BoqSection[];
   mode: "add" | "edit";
   item?: BoqItem | null;
   units: string[];
@@ -124,6 +125,7 @@ export function BoqItemDialog({
   projectId,
   sectionId,
   sectionName,
+  sections,
   mode,
   item,
   units,
@@ -138,6 +140,7 @@ export function BoqItemDialog({
   const [kind, setKind] = useState<BoqItemKind>(
     item?.kind ?? DEFAULT_WORK_KIND
   );
+  const [selectedSectionId, setSelectedSectionId] = useState(sectionId);
   const [materialId, setMaterialId] = useState(item?.material_id ?? "");
   const [description, setDescription] = useState(item?.description ?? "");
   const [unit, setUnit] = useState(item?.unit ?? "");
@@ -155,6 +158,7 @@ export function BoqItemDialog({
     if (open) {
       setItemType(item?.item_type ?? "work");
       setKind(item?.kind ?? DEFAULT_WORK_KIND);
+      setSelectedSectionId(sectionId);
       setMaterialId(item?.material_id ?? "");
       setDescription(item?.description ?? "");
       setUnit(item?.unit ?? "");
@@ -164,7 +168,7 @@ export function BoqItemDialog({
       setShowBudgetWarning(false);
       setBudgetAccepted(false);
     }
-  }, [open, item]);
+  }, [open, item, sectionId]);
 
   /* Reset kind when item_type changes — material items always have
      kind = 'material' ('consumable' was removed from the backing enum,
@@ -260,8 +264,28 @@ export function BoqItemDialog({
     }
   }
 
+  /* Material line items can't be reduced during an edit — the committed
+     agreed_quantity is a floor. Typing is left free (so increases type
+     naturally), but any value that lands below the floor is refused on blur
+     and on save, snapping the field back to the committed quantity. */
+  const materialQtyFloor =
+    mode === "edit" && itemType === "material"
+      ? ((item?.agreed_quantity ?? 0) as number)
+      : null;
+
+  function handleAgreedQtyBlur() {
+    if (materialQtyFloor == null) return;
+    const n = Number(agreedQty);
+    if (agreedQty !== "" && !isNaN(n) && n < materialQtyFloor) {
+      setAgreedQty(String(materialQtyFloor));
+      setError(
+        `This material's agreed quantity is committed at ${materialQtyFloor} — it can only increase when editing.`
+      );
+    }
+  }
+
   async function handleSubmit() {
-    const finalUnit = unitLocked ? lockedUnit : unit.trim();
+    const finalUnit = unit.trim();
 
     if (!description.trim()) {
       setError("Description is required.");
@@ -273,6 +297,21 @@ export function BoqItemDialog({
     }
     if (isNaN(parsedQty) || parsedQty <= 0) {
       setError("Agreed quantity must be > 0.");
+      return;
+    }
+    /* Material line items: editing can only correct UP (commit more). You
+       cannot reduce an already-committed agreed quantity here — decreases go
+       through the stock/future-additions flow (returns/adjustments recorded on
+       the material, which then reflect on the line). */
+    if (
+      mode === "edit" &&
+      itemType === "material" &&
+      (item?.agreed_quantity ?? 0) > 0 &&
+      parsedQty < (item?.agreed_quantity ?? 0)
+    ) {
+      setError(
+        `Material agreed quantity can only increase when editing (current: ${item?.agreed_quantity}). Decreases are handled through future stock adjustments.`
+      );
       return;
     }
     if (isNaN(parsedRate) || parsedRate < 0) {
@@ -292,7 +331,7 @@ export function BoqItemDialog({
     setError(null);
 
     const payload = {
-      section_id: sectionId,
+      section_id: selectedSectionId,
       description: description.trim(),
       unit: finalUnit,
       agreed_quantity: parsedQty,
@@ -368,6 +407,29 @@ export function BoqItemDialog({
               subtitle="Consumption, used vs remaining"
             />
           </div>
+
+          {/* Section — editable when moving an existing item between sections */}
+          {mode === "edit" && sections.length > 0 && (
+            <div className="mb-5">
+              <label className="mb-1.5 block text-sm font-medium">Section</label>
+              <select
+                value={selectedSectionId}
+                onChange={(e) => setSelectedSectionId(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+              >
+                {sections.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.category}
+                  </option>
+                ))}
+              </select>
+              {selectedSectionId !== sectionId && (
+                <p className="mt-1 text-xs text-amber-600">
+                  Item will move from “{sectionName}” to the selected section.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Kind selector — only for Work done items; material rows have a
               single legal kind ('material') so no selector is rendered */}
@@ -449,10 +511,9 @@ export function BoqItemDialog({
             <div>
               <label className="mb-1.5 block text-sm font-medium">Unit</label>
               <select
-                value={unitLocked ? lockedUnit : unit}
+                value={unit}
                 onChange={(e) => setUnit(e.target.value)}
-                disabled={unitLocked}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
               >
                 <option value="">Select unit</option>
                 {displayUnitOptions.map((u) => (
@@ -463,9 +524,8 @@ export function BoqItemDialog({
               </select>
               {unitLocked && (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Fixed to the linked material&apos;s unit (
-                  {lockedUnit}
-                  ).
+                  Linked material&apos;s unit is {lockedUnit} — you can pick a
+                  different unit if needed.
                 </p>
               )}
             </div>
@@ -479,9 +539,19 @@ export function BoqItemDialog({
                 step="any"
                 value={agreedQty}
                 onChange={(e) => setAgreedQty(e.target.value)}
+                onBlur={handleAgreedQtyBlur}
+                onFocus={(e) => e.currentTarget.select()}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
                 placeholder={quantityPlaceholder}
               />
+              {mode === "edit" && itemType === "material" && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Material agreed quantity can only{" "}
+                  <span className="font-medium">increase</span> when editing —
+                  it commits more supply. To reduce it, use the stock flow
+                  (adjustments/returns on the material).
+                </p>
+              )}
             </div>
           </div>
 

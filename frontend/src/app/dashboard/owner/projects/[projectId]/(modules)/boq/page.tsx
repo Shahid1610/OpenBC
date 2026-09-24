@@ -7,10 +7,14 @@ type PageProps = {
   params: Promise<{
     projectId: string;
   }>;
+  searchParams: Promise<{
+    logItem?: string;
+  }>;
 };
 
-export default async function BoqPage({ params }: PageProps) {
+export default async function BoqPage({ params, searchParams }: PageProps) {
   const { projectId } = await params;
+  const { logItem } = await searchParams;
   const supabase = await createClient();
 
   const {
@@ -53,6 +57,7 @@ export default async function BoqPage({ params }: PageProps) {
       projectId={projectId}
       projectName={project.name}
       data={data}
+      initialLogItemId={logItem}
     />
   );
 }
