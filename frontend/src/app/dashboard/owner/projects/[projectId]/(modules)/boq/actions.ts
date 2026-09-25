@@ -8,6 +8,11 @@ import type {
   BoqMeasurementLog,
   BoqSection,
   BoqItemProgress,
+  BoqItemProgressConfig,
+  BoqLabourLog,
+  BoqEquipmentLog,
+  BoqEquipmentPlan,
+  BoqMaterialIssue,
   BoqMaterial,
   BoqProjectPhase,
   EstimateReference,
@@ -82,6 +87,7 @@ interface DbBoqItemRow {
   kind: BoqItemKind;
   item_type: BoqItemType;
   material_id: string | null;
+  material_item_id: string | null;
   phase_id: string | null;
   agreed_amount: number | string;
   created_at: string;
@@ -110,7 +116,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     .select(
       `id, project_id, section_id, item_number, description, unit,
        agreed_quantity, rate, kind, item_type,
-       material_id, phase_id,
+       material_id, material_item_id, phase_id,
        agreed_amount, created_at, updated_at,
        section:boq_sections(id, project_id, category, sequence, agreed_amount),
        material:materials(id, item_code, name, unit_of_measure)`
@@ -192,6 +198,52 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
   for (const item of typedItems) {
     item.current_progress = progressMap[item.id] ?? null;
     item.linked_mr_count = mrCountMap.get(item.id) ?? 0;
+  }
+
+  /* 3b. Linked material lines — the Material used line item each Work item
+   *     points at via material_item_id (20260928000000). Fails soft if the
+   *     migration has not been applied (no such column yet). */
+  const linkedMaterialMap = new Map<string, NonNullable<BoqItem["linked_material_item"]>>();
+  const linkedIds = typedItems
+    .map((i) => i.material_item_id)
+    .filter((id): id is string => !!id);
+  if (linkedIds.length > 0) {
+    try {
+      const { data: linkedData } = await supabase
+        .from("boq_items")
+        .select(
+          `id, material_id, description, unit, agreed_quantity,
+           material:materials(id, name)`
+        )
+        .in("id", linkedIds);
+
+      for (const row of (linkedData as Array<{
+        id: string;
+        material_id: string | null;
+        description: string;
+        unit: string;
+        agreed_quantity: number | string;
+        material: { name: string } | { name: string }[] | null;
+      }>) ?? []) {
+        const mat = normalizeJoin(row.material);
+        linkedMaterialMap.set(row.id, {
+          id: row.id,
+          material_id: row.material_id,
+          description: row.description,
+          unit: row.unit,
+          agreed_quantity: Number(row.agreed_quantity),
+          measured_quantity: progressMap[row.id]?.measured_quantity ?? 0,
+          material_name: mat?.name ?? null,
+        });
+      }
+    } catch {
+      /* linkedMaterialMap stays empty */
+    }
+    for (const item of typedItems) {
+      if (item.material_item_id && linkedMaterialMap.has(item.material_item_id)) {
+        item.linked_material_item = linkedMaterialMap.get(item.material_item_id) ?? null;
+      }
+    }
   }
 
   /* 4. Sections */
@@ -329,7 +381,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
    *     (materials) stays available for the unit dropdown. */
   const { data: stockRows } = await supabase
     .from("site_inventory")
-    .select("material_id")
+    .select("material_id, quantity_on_hand")
     .eq("project_id", projectId);
 
   const stockMaterialIds = new Set(
@@ -337,6 +389,12 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
       (r) => r.material_id
     )
   );
+  const stockMaterials: Record<string, number> = {};
+  for (const r of (((stockRows as Array<{ material_id: string; quantity_on_hand: number | string | null }> | null) ?? []) as Array<{ material_id: string; quantity_on_hand: number | string | null }>)) {
+    if (r.material_id) {
+      stockMaterials[r.material_id] = Number(r.quantity_on_hand ?? 0);
+    }
+  }
   const inventoryMaterials: BoqMaterial[] = materials
     .filter((m) => stockMaterialIds.has(m.id))
     .map((m) => ({
@@ -508,6 +566,142 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     });
   }
 
+  /* 9. Work-item progress trackers (boq_item_progress_config + labour /
+   *    equipment logs + authoritative milestone progress per item). Fails
+   *    soft if the trackers migration has not been applied yet. */
+  const idList = typedItems.map((i) => i.id);
+
+  const progressConfigs: Record<string, BoqItemProgressConfig> = {};
+  if (idList.length > 0) {
+    const { data: cfgData } = await supabase
+      .from("boq_item_progress_config")
+      .select("*")
+      .in("boq_item_id", idList);
+    for (const c of ((cfgData ?? []) as BoqItemProgressConfig[])) {
+      progressConfigs[c.boq_item_id] = c;
+    }
+  }
+
+  const labourLogsMap: Record<string, BoqLabourLog[]> = {};
+  const { data: labourData } = await supabase
+    .from("boq_labour_logs")
+    .select(
+      `id, boq_item_id, headcount, log_date, note, logged_by, created_at,
+       profile:profiles(id, full_name)`
+    )
+    .order("log_date", { ascending: false });
+
+  for (const l of ((labourData as unknown as BoqLabourLog[]) ?? [])) {
+    if (!projectItemIds.has(l.boq_item_id)) continue;
+    const arr = labourLogsMap[l.boq_item_id] ?? [];
+    arr.push(l);
+    labourLogsMap[l.boq_item_id] = arr;
+  }
+
+  const equipmentLogsMap: Record<string, BoqEquipmentLog[]> = {};
+  const { data: equipmentData } = await supabase
+    .from("boq_equipment_logs")
+    .select(
+      `id, boq_item_id, machine_name, usage_quantity, log_date, note, logged_by, created_at,
+       profile:profiles(id, full_name)`
+    )
+    .order("log_date", { ascending: false });
+
+  for (const e of ((equipmentData as unknown as BoqEquipmentLog[]) ?? [])) {
+    if (!projectItemIds.has(e.boq_item_id)) continue;
+    const arr = equipmentLogsMap[e.boq_item_id] ?? [];
+    arr.push(e);
+    equipmentLogsMap[e.boq_item_id] = arr;
+  }
+
+  /* 9a. Equipment planner list (20260931000000) — planned equipment entries
+   *     (name + planned usage) per work item. Fails soft pre-migration. */
+  const equipmentPlanMap: Record<string, BoqEquipmentPlan[]> = {};
+  if (idList.length > 0) {
+    const { data: planData } = await supabase
+      .from("boq_equipment_plan")
+      .select("id, boq_item_id, equipment_name, planned_usage")
+      .in("boq_item_id", idList);
+    for (const p of ((planData ?? []) as BoqEquipmentPlan[])) {
+      const arr = equipmentPlanMap[p.boq_item_id] ?? [];
+      arr.push(p);
+      equipmentPlanMap[p.boq_item_id] = arr;
+    }
+  }
+
+  const milestoneProgress: Record<string, number> = {};
+  const milestoneStatuses: Record<string, string> = {};
+  if (idList.length > 0) {
+    const { data: msData } = await supabase
+      .from("milestones")
+      .select("boq_item_id, progress, status")
+      .in("boq_item_id", idList);
+    for (const m of ((msData ?? []) as Array<{
+      boq_item_id: string;
+      progress: number | string | null;
+      status: string | null;
+    }>)) {
+      if (m.boq_item_id) {
+        milestoneProgress[m.boq_item_id] = Number(m.progress ?? 0);
+        milestoneStatuses[m.boq_item_id] = m.status ?? "not_started";
+      }
+    }
+  }
+
+  /* 9b. Material issues linked to work items (inventory_transactions.boq_item_id
+   *     set by the trackers migration). Read-only ledger rows — the contract is
+   *     that consumed stock is only ever returned via a 'returned' movement, so
+   *     there is no delete/undo here. Fails soft if the migration has not been
+   *     applied (no such column yet). */
+  const materialIssuesMap: Record<string, BoqMaterialIssue[]> = {};
+  try {
+    const { data: issueData, error: issueError } = await supabase
+      .from("inventory_transactions")
+      .select(
+        `id, transaction_number, material_id, quantity, notes, issued_to_name, created_at,
+         material:materials(name, unit_of_measure)`
+      )
+      .eq("project_id", projectId)
+      .eq("transaction_type", "issued")
+      .not("boq_item_id", "is", null)
+      .order("created_at", { ascending: false });
+
+    if (!issueError) {
+      for (const r of (issueData ?? []) as Array<{
+        id: string;
+        boq_item_id: string | null;
+        transaction_number: string | null;
+        material_id: string | null;
+        quantity: number | string;
+        notes: string | null;
+        issued_to_name: string | null;
+        created_at: string;
+        material:
+          | { name: string; unit_of_measure: string }
+          | { name: string; unit_of_measure: string }[]
+          | null;
+      }>) {
+        if (!r.boq_item_id || !projectItemIds.has(r.boq_item_id)) continue;
+        const mat = normalizeJoin(r.material);
+        const arr = materialIssuesMap[r.boq_item_id] ?? [];
+        arr.push({
+          id: r.id,
+          transaction_number: r.transaction_number,
+          material_id: r.material_id,
+          material_name: mat?.name ?? null,
+          unit_of_measure: mat?.unit_of_measure ?? null,
+          quantity: Number(r.quantity ?? 0),
+          notes: r.notes,
+          issued_to_name: r.issued_to_name,
+          created_at: r.created_at,
+        });
+        materialIssuesMap[r.boq_item_id] = arr;
+      }
+    }
+  } catch {
+    /* materialIssuesMap stays empty */
+  }
+
   return {
     items: typedItems,
     sections,
@@ -516,6 +710,14 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     inventoryMaterials,
     phases,
     progressMap,
+    progressConfigs,
+    labourLogs: labourLogsMap,
+    equipmentLogs: equipmentLogsMap,
+    equipmentPlan: equipmentPlanMap,
+    materialIssues: materialIssuesMap,
+    milestoneProgress,
+    milestoneStatuses,
+    stockMaterials,
     estimate,
     currentUserId: user.id,
     isOwner,
@@ -534,14 +736,23 @@ export async function createBoqItem(
     description: string;
     unit: string;
     agreed_quantity: number;
-    rate: number;
+    /* DB keeps rate (NOT NULL); the UI no longer collects it — omitted here
+       means 0 (only the material-link path sets a real rate server-side). */
+    rate?: number;
     item_type: BoqItemType;
     kind: BoqItemKind;
     material_id?: string | null;
+    progressConfig?: ProgressConfigInput;
+    /* Optional: auto-create a linked Material used line item and point this
+       work item at it (20260928000000). */
+    materialLink?: {
+      material_id: string;
+      planned_quantity: number;
+    } | null;
   }
 ): Promise<{ success: boolean; error?: string; item?: BoqItem }> {
   try {
-    const { supabase, isOwner } = await getAuthContext(projectId);
+    const { supabase, isOwner, organizationId } = await getAuthContext(projectId);
 
     if (!isOwner) {
       return {
@@ -562,11 +773,42 @@ export async function createBoqItem(
         error: "Agreed quantity must be greater than 0.",
       };
     }
-    if (typeof input.rate !== "number" || input.rate < 0) {
+    if (input.rate !== undefined &&
+        (typeof input.rate !== "number" || input.rate < 0)) {
       return { success: false, error: "Rate must be >= 0." };
     }
+    const createRate = typeof input.rate === "number" ? input.rate : 0;
     if (!input.section_id) {
       return { success: false, error: "Section is required." };
+    }
+    if (input.materialLink) {
+      if (input.kind !== "work") {
+        return {
+          success: false,
+          error: "Only work items can have a linked material line.",
+        };
+      }
+      if (typeof input.materialLink.planned_quantity !== "number" ||
+          input.materialLink.planned_quantity <= 0) {
+        return { success: false, error: "Planned material quantity must be greater than 0." };
+      }
+    }
+
+    /* Progress-tracker config applies only to kind='work' items. When the
+       caller supplied one, validate it now and reject before inserting. */
+    let normalizedConfig: NormalizedProgressConfig | null = null;
+    if (input.progressConfig) {
+      if (input.kind !== "work") {
+        return {
+          success: false,
+          error: "Progress trackers only apply to kind=work items.",
+        };
+      }
+      const normalized = normalizeProgressConfig(input.progressConfig);
+      if (!normalized.ok) {
+        return { success: false, error: normalized.error };
+      }
+      normalizedConfig = normalized.config;
     }
 
     /* item_number = project-wide max + 1 */
@@ -590,7 +832,7 @@ export async function createBoqItem(
         description: input.description.trim(),
         unit: input.unit.trim(),
         agreed_quantity: input.agreed_quantity,
-        rate: input.rate,
+        rate: createRate,
         item_type: input.item_type,
         kind: input.kind,
         material_id: input.material_id || null,
@@ -603,8 +845,108 @@ export async function createBoqItem(
       return { success: false, error: insertError.message };
     }
 
+    const workItemId = inserted!.id;
+
+    /* The migration's AFTER INSERT trigger seeds a Material@100 config row for
+       kind=work items; when a config was set in the form, overwrite it now. */
+    if (normalizedConfig) {
+      const { error: configError } = await supabase
+        .from("boq_item_progress_config")
+        .update({
+          material_enabled: normalizedConfig.material_enabled,
+          labour_enabled: normalizedConfig.labour_enabled,
+          labour_planned_target: normalizedConfig.labour_planned_target,
+          equipment_enabled: normalizedConfig.equipment_enabled,
+        })
+        .eq("boq_item_id", workItemId);
+
+      if (configError) {
+        console.error("Error saving progress tracker config:", configError);
+        return { success: false, error: configError.message };
+      }
+
+      const planSaved = await saveEquipmentPlan(
+        supabase,
+        workItemId,
+        normalizedConfig.equipment_plan
+      );
+      if (!planSaved.success) {
+        await supabase.from("boq_items").delete().eq("id", workItemId);
+        return { success: false, error: planSaved.error };
+      }
+    }
+
+    /* Auto-create the linked Material used line item under the same section,
+       priced at the effective inventory cost. On any failure the work item is
+       removed so a partial create never lingers. */
+    if (input.materialLink) {
+      const { data: mat } = await supabase
+        .from("materials")
+        .select("item_code, name, unit_of_measure, standard_unit_cost")
+        .eq("id", input.materialLink.material_id)
+        .eq("organization_id", organizationId)
+        .eq("is_active", true)
+        .maybeSingle();
+
+      if (!mat) {
+        await supabase.from("boq_items").delete().eq("id", workItemId);
+        return { success: false, error: "The linked material does not exist or is inactive." };
+      }
+
+      const rate = await getEffectiveMaterialRate(
+        supabase,
+        organizationId,
+        projectId,
+        input.materialLink.material_id,
+        mat.standard_unit_cost
+      );
+
+      const { data: linkMaxRow } = await supabase
+        .from("boq_items")
+        .select("item_number")
+        .eq("project_id", projectId)
+        .order("item_number", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const linkNextNumber =
+        ((linkMaxRow as { item_number?: number } | null)?.item_number ?? nextNumber) + 1;
+
+      const { data: materialLine, error: linkError } = await supabase
+        .from("boq_items")
+        .insert({
+          project_id: projectId,
+          section_id: input.section_id,
+          item_number: linkNextNumber,
+          description: mat.name,
+          unit: mat.unit_of_measure,
+          agreed_quantity: input.materialLink.planned_quantity,
+          rate,
+          item_type: "material" as BoqItemType,
+          kind: "material" as BoqItemKind,
+          material_id: input.materialLink.material_id,
+        })
+        .select("id")
+        .maybeSingle();
+
+      if (linkError || !materialLine) {
+        await supabase.from("boq_items").delete().eq("id", workItemId);
+        return { success: false, error: linkError?.message ?? "Failed to create the linked material line." };
+      }
+
+      const { error: linkUpdateError } = await supabase
+        .from("boq_items")
+        .update({ material_item_id: materialLine.id })
+        .eq("id", workItemId);
+
+      if (linkUpdateError) {
+        await supabase.from("boq_items").delete().eq("id", workItemId);
+        return { success: false, error: linkUpdateError.message };
+      }
+    }
+
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
-    return { success: true, item: { id: inserted!.id } as BoqItem };
+    return { success: true, item: { id: workItemId } as BoqItem };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to create BOQ item.";
     return { success: false, error: message };
@@ -690,6 +1032,44 @@ export async function deleteBoqItem(
       };
     }
 
+    const { data: item } = await supabase
+      .from("boq_items")
+      .select("id, material_item_id")
+      .eq("id", boqItemId)
+      .eq("project_id", projectId)
+      .maybeSingle();
+
+    /* Deleting a work item also deletes its linked Material used line item
+       (20260928000000). If that line has consumed stock, block both — the
+       work item's material tracker shares the line's numbers, so deleting it
+       would strand consumed stock behind a dead tracker. */
+    const linkedLineId = item?.material_item_id ?? null;
+    if (linkedLineId) {
+      const [linkedLogsRes, linkedAppsRes] = await Promise.all([
+        supabase
+          .from("boq_measurement_logs")
+          .select("id, note")
+          .eq("boq_item_id", linkedLineId),
+        supabase
+          .from("boq_capture_applications")
+          .select("id")
+          .eq("boq_item_id", linkedLineId),
+      ]);
+
+      const linkedStock =
+        (linkedLogsRes.data ?? []).filter((l) =>
+          l.note?.startsWith("Inventory issue (")
+        ).length +
+        (linkedAppsRes.data?.length ?? 0);
+
+      if (linkedStock > 0) {
+        return {
+          success: false,
+          error: `Cannot delete: the linked material line for this item is tied to ${linkedStock} inventory movement(s) that consumed stock. Return the material in Site Inventory → Return Stock (or unlink the material first), then delete.`,
+        };
+      }
+    }
+
     /* Guard: a line that has consumed stock cannot simply vanish. Its capture
        applications (and the issued inventory transactions that paid for the
        material) would be cascade-deleted while the stock stays consumed —
@@ -715,6 +1095,21 @@ export async function deleteBoqItem(
         success: false,
         error: `Cannot delete: this line is linked to ${stockLinkedCount} inventory movement(s) that consumed stock. Undo them first — undo any stock applications on the Stock Receipts card, and return linked issues in Site Inventory — then delete the item.`,
       };
+    }
+
+    /* Delete the (unused) linked material line before the work item; the FK
+       would otherwise SET NULL the pointer first anyway. */
+    if (linkedLineId) {
+      const { error: lineDeleteError } = await supabase
+        .from("boq_items")
+        .delete()
+        .eq("id", linkedLineId)
+        .eq("project_id", projectId);
+
+      if (lineDeleteError) {
+        console.error("Error deleting linked material line:", lineDeleteError);
+        return { success: false, error: lineDeleteError.message };
+      }
     }
 
     const { error: deleteError } = await supabase
@@ -1442,6 +1837,415 @@ export async function undoCaptureApplication(
 }
 
 /* ------------------------------------------------------------------ */
+/*  Work-item progress trackers                                        */
+/* ------------------------------------------------------------------ */
+
+export interface ProgressConfigInput {
+  material_enabled: boolean;
+  labour_enabled: boolean;
+  labour_planned_target: number | null;
+  equipment_enabled: boolean;
+  /* Planned equipment list (20260931000000) — one entry per equipment. */
+  equipment_plan:
+    | { equipment_name: string; planned_usage: number }[]
+    | null;
+}
+
+export interface BoqEquipmentPlanInput {
+  equipment_name: string;
+  planned_usage: number;
+}
+
+interface NormalizedProgressConfig {
+  material_enabled: boolean;
+  labour_enabled: boolean;
+  labour_planned_target: number | null;
+  equipment_enabled: boolean;
+  equipment_plan: BoqEquipmentPlanInput[] | null;
+}
+
+function normalizeProgressConfig(
+  input: ProgressConfigInput
+): { ok: true; config: NormalizedProgressConfig } | { ok: false; error: string } {
+  if (
+    !input.material_enabled &&
+    !input.labour_enabled &&
+    !input.equipment_enabled
+  ) {
+    return { ok: false, error: "At least one tracker must be enabled." };
+  }
+
+  if (
+    input.labour_enabled &&
+    (!input.labour_planned_target || input.labour_planned_target <= 0)
+  ) {
+    return {
+      ok: false,
+      error: "A labour cap (planned headcount) greater than zero is required.",
+    };
+  }
+
+  let equipment_plan: BoqEquipmentPlanInput[] | null = null;
+  if (input.equipment_enabled) {
+    const rows = (input.equipment_plan ?? []).filter(
+      (r) => r.equipment_name.trim() !== "" && r.planned_usage > 0
+    );
+    if (rows.length === 0) {
+      return {
+        ok: false,
+        error:
+          "Add at least one planned equipment (name + planned usage greater than zero).",
+      };
+    }
+    equipment_plan = rows.map((r) => ({
+      equipment_name: r.equipment_name.trim(),
+      planned_usage: r.planned_usage,
+    }));
+  }
+
+  return {
+    ok: true,
+    config: {
+      material_enabled: input.material_enabled,
+      labour_enabled: input.labour_enabled,
+      labour_planned_target: input.labour_enabled
+        ? input.labour_planned_target
+        : null,
+      equipment_enabled: input.equipment_enabled,
+      equipment_plan,
+    },
+  };
+}
+
+/* Replace a work item's planned equipment list. A null plan (equipment
+   disabled) clears the list. Best-effort transactional: delete existing rows,
+   then insert the new set. */
+async function saveEquipmentPlan(
+  supabase: ClientLike,
+  boqItemId: string,
+  plan: BoqEquipmentPlanInput[] | null
+): Promise<{ success: boolean; error?: string }> {
+  const { error: delError } = await supabase
+    .from("boq_equipment_plan")
+    .delete()
+    .eq("boq_item_id", boqItemId);
+
+  if (delError) {
+    return { success: false, error: delError.message };
+  }
+
+  if (plan && plan.length > 0) {
+    const { error: insError } = await supabase
+      .from("boq_equipment_plan")
+      .insert(
+        plan.map((r) => ({
+          boq_item_id: boqItemId,
+          equipment_name: r.equipment_name,
+          planned_usage: r.planned_usage,
+        }))
+      );
+
+    if (insError) {
+      return { success: false, error: insError.message };
+    }
+  }
+
+  return { success: true };
+}
+
+export async function updateProgressConfig(
+  projectId: string,
+  boqItemId: string,
+  input: ProgressConfigInput
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, isOwner } = await getAuthContext(projectId);
+
+    if (!isOwner) {
+      return {
+        success: false,
+        error: "Only project owners can change progress tracker settings.",
+      };
+    }
+
+    const normalized = normalizeProgressConfig(input);
+    if (!normalized.ok) {
+      return { success: false, error: normalized.error };
+    }
+
+    /* Config columns only — the equipment planner list lives in its own table. */
+    const { error } = await supabase
+      .from("boq_item_progress_config")
+      .update({
+        material_enabled: normalized.config.material_enabled,
+        labour_enabled: normalized.config.labour_enabled,
+        labour_planned_target: normalized.config.labour_planned_target,
+        equipment_enabled: normalized.config.equipment_enabled,
+      })
+      .eq("boq_item_id", boqItemId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    const saved = await saveEquipmentPlan(
+      supabase,
+      boqItemId,
+      normalized.config.equipment_plan
+    );
+    if (!saved.success) {
+      return { success: false, error: saved.error };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to update progress trackers.";
+    return { success: false, error: message };
+  }
+}
+
+export async function logLabourUsage(
+  projectId: string,
+  input: {
+    boq_item_id: string;
+    headcount: number;
+    log_date?: string;
+    note?: string;
+  }
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, user } = await getAuthContext(projectId);
+
+    if (!input.boq_item_id) {
+      return { success: false, error: "BOQ item is required." };
+    }
+    if (typeof input.headcount !== "number" || input.headcount <= 0) {
+      return { success: false, error: "Headcount must be greater than zero." };
+    }
+
+    const logDate = input.log_date || new Date().toISOString().slice(0, 10);
+
+    const { error } = await supabase.from("boq_labour_logs").insert({
+      boq_item_id: input.boq_item_id,
+      headcount: input.headcount,
+      log_date: logDate,
+      note: input.note || null,
+      logged_by: user.id,
+    });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to log labour usage.";
+    return { success: false, error: message };
+  }
+}
+
+export async function deleteLabourLog(
+  projectId: string,
+  logId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase } = await getAuthContext(projectId);
+
+    const { error } = await supabase
+      .from("boq_labour_logs")
+      .delete()
+      .eq("id", logId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to delete labour log.";
+    return { success: false, error: message };
+  }
+}
+
+export async function logEquipmentUsage(
+  projectId: string,
+  input: {
+    boq_item_id: string;
+    machine_name: string;
+    usage_quantity: number;
+  }
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, user } = await getAuthContext(projectId);
+
+    if (!input.boq_item_id) {
+      return { success: false, error: "BOQ item is required." };
+    }
+    const name = input.machine_name?.trim();
+    if (!name) {
+      return { success: false, error: "Equipment name is required." };
+    }
+    if (
+      typeof input.usage_quantity !== "number" ||
+      isNaN(input.usage_quantity) ||
+      input.usage_quantity <= 0
+    ) {
+      return {
+        success: false,
+        error: "Equipment usage must be greater than zero.",
+      };
+    }
+
+    const { error } = await supabase.from("boq_equipment_logs").insert({
+      boq_item_id: input.boq_item_id,
+      machine_name: name,
+      usage_quantity: input.usage_quantity,
+      log_date: new Date().toISOString().slice(0, 10),
+      note: null,
+      logged_by: user.id,
+    });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to log equipment usage.";
+    return { success: false, error: message };
+  }
+}
+
+export async function deleteEquipmentLog(
+  projectId: string,
+  logId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase } = await getAuthContext(projectId);
+
+    const { error } = await supabase
+      .from("boq_equipment_logs")
+      .delete()
+      .eq("id", logId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to delete equipment log.";
+    return { success: false, error: message };
+  }
+}
+
+/* Material tracker: issues existing site stock to a work item through the
+   hardened process_inventory_movement RPC (active-member access; stock
+   guard lives in the DB — "Insufficient stock: …" passes through verbatim). */
+export async function logMaterialUsage(
+  projectId: string,
+  input: {
+    boq_item_id: string;
+    material_id: string;
+    quantity: number;
+    note?: string;
+  }
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, organizationId } = await getAuthContext(projectId);
+
+    if (!input.boq_item_id) {
+      return { success: false, error: "BOQ item is required." };
+    }
+    if (!input.material_id) {
+      return { success: false, error: "Material is required." };
+    }
+    if (typeof input.quantity !== "number" || input.quantity <= 0) {
+      return { success: false, error: "Quantity must be greater than zero." };
+    }
+
+    const { error } = await supabase.rpc("process_inventory_movement", {
+      p_organization_id: organizationId,
+      p_project_id: projectId,
+      p_material_id: input.material_id,
+      p_transaction_type: "issued",
+      p_quantity: input.quantity,
+      p_unit_cost: null,
+      p_notes: input.note || "Logged from BOQ progress trackers",
+      p_boq_item_id: input.boq_item_id,
+    });
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to log material usage.";
+    return { success: false, error: message };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Unlink a work item from its auto-created Material used line.        */
+/*  Owner only. The material line stays as a standalone BOQ line; the   */
+/*  work item's Material tracker returns to the legacy measured-work    */
+/*  behaviour. Re-link by editing the material line's rate/etc. or by   */
+/*  creating a fresh link in the item dialog.                          */
+/* ------------------------------------------------------------------ */
+
+export async function unlinkLinkedMaterial(
+  projectId: string,
+  workItemId: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { supabase, isOwner } = await getAuthContext(projectId);
+
+    if (!isOwner) {
+      return {
+        success: false,
+        error: "Only the project owner can unlink a material line.",
+      };
+    }
+
+    const { error: updateError } = await supabase
+      .from("boq_items")
+      .update({ material_item_id: null })
+      .eq("id", workItemId)
+      .eq("project_id", projectId);
+
+    if (updateError) {
+      return { success: false, error: updateError.message };
+    }
+
+    revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
+    return { success: true };
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Failed to unlink the material line.";
+    return { success: false, error: message };
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -1453,6 +2257,42 @@ interface DbBoqSectionRow {
   agreed_amount: number | string;
   phase_id: string | null;
   created_at?: string;
+}
+
+/* Effective inventory price used for the auto-created linked material line —
+   mirrors getBoqData: master standard_unit_cost is authoritative, otherwise
+   the project's weighted-average received unit cost (the ledger value
+   Inventory prices stock at). */
+async function getEffectiveMaterialRate(
+  supabase: ClientLike,
+  organizationId: string,
+  projectId: string,
+  materialId: string,
+  standardUnitCost: number | null
+): Promise<number> {
+  if (standardUnitCost != null) return standardUnitCost;
+
+  const { data: priceTxRows } = await supabase
+    .from("inventory_transactions")
+    .select("quantity, unit_cost")
+    .eq("project_id", projectId)
+    .eq("material_id", materialId)
+    .eq("transaction_type", "received");
+
+  let qty = 0;
+  let value = 0;
+  for (const r of (priceTxRows ?? []) as Array<{
+    quantity: number | null;
+    unit_cost: number | null;
+  }>) {
+    const q = Number(r.quantity ?? 0);
+    if (q <= 0) continue;
+    qty += q;
+    const c = r.unit_cost != null ? Number(r.unit_cost) : 0;
+    if (c > 0) value += q * c;
+  }
+
+  return qty > 0 && value > 0 ? value / qty : 0;
 }
 
 const SECTION_CATEGORY_LABELS: Record<string, string> = {

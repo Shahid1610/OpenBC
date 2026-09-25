@@ -49,6 +49,7 @@ export interface BoqItem {
   kind: BoqItemKind;
   item_type: BoqItemType;
   material_id: string | null;
+  material_item_id: string | null;
   phase_id: string | null;
   agreed_amount: number;
   created_at: string;
@@ -57,6 +58,71 @@ export interface BoqItem {
   material?: BoqMaterial | null;
   current_progress?: BoqItemProgress | null;
   linked_mr_count?: number;
+  linked_material_item?: {
+    id: string;
+    material_id: string | null;
+    description: string;
+    unit: string;
+    agreed_quantity: number;
+    measured_quantity: number;
+    material_name: string | null;
+  } | null;
+}
+
+export interface BoqEquipmentPlan {
+  id: string;
+  boq_item_id: string;
+  equipment_name: string;
+  planned_usage: number;
+}
+
+export interface BoqItemProgressConfig {
+  boq_item_id: string;
+  material_enabled: boolean;
+  labour_enabled: boolean;
+  labour_planned_target: number | null;
+  equipment_enabled: boolean;
+}
+
+export interface BoqLabourLog {
+  id: string;
+  boq_item_id: string;
+  headcount: number;
+  log_date: string;
+  note: string | null;
+  logged_by: string | null;
+  created_at: string;
+  profile?: {
+    id: string;
+    full_name?: string | null;
+  } | null;
+}
+
+export interface BoqEquipmentLog {
+  id: string;
+  boq_item_id: string;
+  machine_name: string;
+  usage_quantity: number;
+  log_date: string;
+  note: string | null;
+  logged_by: string | null;
+  created_at: string;
+  profile?: {
+    id: string;
+    full_name?: string | null;
+  } | null;
+}
+
+export interface BoqMaterialIssue {
+  id: string;
+  transaction_number: string | null;
+  material_id: string | null;
+  material_name: string | null;
+  unit_of_measure: string | null;
+  quantity: number;
+  notes: string | null;
+  issued_to_name: string | null;
+  created_at: string;
 }
 
 export interface BoqMeasurementLog {
@@ -97,6 +163,14 @@ export interface BoqDashboardData {
   inventoryMaterials: BoqMaterial[];
   phases: BoqProjectPhase[];
   progressMap: Record<string, BoqItemProgress>;
+  progressConfigs: Record<string, BoqItemProgressConfig>;
+  labourLogs: Record<string, BoqLabourLog[]>;
+  equipmentLogs: Record<string, BoqEquipmentLog[]>;
+  equipmentPlan: Record<string, BoqEquipmentPlan[]>;
+  materialIssues: Record<string, BoqMaterialIssue[]>;
+  milestoneProgress: Record<string, number>;
+  milestoneStatuses: Record<string, string>;
+  stockMaterials: Record<string, number>;
   estimate: EstimateReference | null;
   currentUserId: string;
   isOwner: boolean;
@@ -150,10 +224,7 @@ export interface SectionSummary {
   itemCount: number;
   workCount: number;
   materialCount: number;
-  clientPrice: number;
-  itemsInBoq: number;
-  valueDone: number;
+  agreedQty: number;
+  measuredQty: number;
   progressPct: number;
-  statusPill: string;
-  statusColor: "green" | "red" | "gray";
 }

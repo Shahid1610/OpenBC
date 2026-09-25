@@ -1,17 +1,19 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { IconX, IconTag, IconPackage, IconAlertTriangle } from "@tabler/icons-react";
+import { IconX, IconPlus } from "@tabler/icons-react";
 import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial, BoqSection } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
+import type { ProgressConfigInput } from "./actions";
 
 const WORK_KINDS: { value: BoqItemKind; label: string }[] = [
+  { value: "work", label: "Work" },
   { value: "labour", label: "Labour" },
   { value: "equipment_hire", label: "Equipment hire" },
 ];
 
-/* 'work' is valid in the backing enum (legacy rows may still use it) but is no
-   longer selectable in the form, so new "Work done" items default to Labour. */
+/* 'work' is the default selectable kind — it is the only kind that gets a
+   progress-tracker configuration (seeded with Material @ 100% on insert). */
 const DEFAULT_WORK_KIND: BoqItemKind = WORK_KINDS[0].value;
 
 /* Unit prioritizing per kind — the shared unit list is reused as-is, just
@@ -95,12 +97,6 @@ function prioritizedUnits(units: string[], priority: string[]): string[] {
   return [...matched, ...rest];
 }
 
-function formatInr(value: number): string {
-  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)}Cr`;
-  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(1)}L`;
-  return `₹${Math.round(value).toLocaleString("en-IN")}`;
-}
-
 interface BoqItemDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -112,10 +108,6 @@ interface BoqItemDialogProps {
   item?: BoqItem | null;
   units: string[];
   linkableMaterials: BoqMaterial[];
-  /* sectionBudget = the section's agreed amount (client price);
-     currentItemsTotal = sum of agreed amounts of the items already in it. */
-  sectionBudget: number;
-  currentItemsTotal: number;
   onSuccess: () => void;
 }
 
@@ -130,13 +122,12 @@ export function BoqItemDialog({
   item,
   units,
   linkableMaterials,
-  sectionBudget,
-  currentItemsTotal,
   onSuccess,
 }: BoqItemDialogProps) {
-  const [itemType, setItemType] = useState<BoqItemType>(
-    item?.item_type ?? "work"
-  );
+  /* Type is fixed: every line item is a Work-done item. Only legacy Material
+     rows (item_type = 'material' on the backing row) keep their type when an
+     existing item is being edited. */
+  const itemType: BoqItemType = item?.item_type ?? "work";
   const [kind, setKind] = useState<BoqItemKind>(
     item?.kind ?? DEFAULT_WORK_KIND
   );
@@ -147,36 +138,43 @@ export function BoqItemDialog({
   const [agreedQty, setAgreedQty] = useState<string>(
     item?.agreed_quantity?.toString() ?? ""
   );
-  const [rate, setRate] = useState<string>(item?.rate?.toString() ?? "");
+
+  const [matEnabled, setMatEnabled] = useState(true);
+  const [labEnabled, setLabEnabled] = useState(false);
+  const [labTarget, setLabTarget] = useState("");
+  const [eqEnabled, setEqEnabled] = useState(false);
+  const [equipmentPlan, setEquipmentPlan] = useState<
+    { name: string; usage: string }[]
+  >([]);
+
+  /* Optional auto-linked Material used line item (20260928000000): picking a
+     catalog material + planned quantity creates a linked material line under
+     this item; logging material usage then advances BOTH this work item's
+     Material tracker and that material line's own progress. */
+  const [linkMaterial, setLinkMaterial] = useState(false);
+  const [linkMaterialId, setLinkMaterialId] = useState("");
+  const [linkPlannedQty, setLinkPlannedQty] = useState("");
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showBudgetWarning, setShowBudgetWarning] = useState(false);
-  const [budgetAccepted, setBudgetAccepted] = useState(false);
 
   useEffect(() => {
     if (open) {
-      setItemType(item?.item_type ?? "work");
       setKind(item?.kind ?? DEFAULT_WORK_KIND);
       setSelectedSectionId(sectionId);
       setMaterialId(item?.material_id ?? "");
       setDescription(item?.description ?? "");
       setUnit(item?.unit ?? "");
       setAgreedQty(item?.agreed_quantity?.toString() ?? "");
-      /* When a material item is already linked to inventory, show the
-         inventory's current standard unit cost — the rate is locked to it. */
-      const linkedOnOpen =
-        item?.item_type === "material" && item?.material_id
-          ? linkableMaterials.find((m) => m.id === item.material_id)
-          : null;
-      setRate(
-        linkedOnOpen?.standard_unit_cost != null
-          ? String(linkedOnOpen.standard_unit_cost)
-          : item?.rate?.toString() ?? ""
-      );
       setError(null);
-      setShowBudgetWarning(false);
-      setBudgetAccepted(false);
+      setMatEnabled(true);
+      setLabEnabled(false);
+      setLabTarget("");
+      setEqEnabled(false);
+      setEquipmentPlan([]);
+      setLinkMaterial(false);
+      setLinkMaterialId("");
+      setLinkPlannedQty("");
     }
   }, [open, item, sectionId]);
 
@@ -186,20 +184,13 @@ export function BoqItemDialog({
   useEffect(() => {
     if (itemType === "material") {
       setKind("material");
-    } else if (kind !== "work" && !WORK_KINDS.some((k) => k.value === kind)) {
-      /* 'work' is preserved silently when editing a legacy row so an edit
-         doesn't silently rewrite its kind to Labour; it just shows no chip. */
+    } else if (!WORK_KINDS.some((k) => k.value === kind)) {
       setKind(DEFAULT_WORK_KIND);
     }
   }, [itemType, kind]);
   if (!open) return null;
 
   const parsedQty = parseFloat(agreedQty);
-  const parsedRate = parseFloat(rate);
-  const lineAmount =
-    !isNaN(parsedQty) && parsedQty > 0 && !isNaN(parsedRate)
-      ? parsedQty * parsedRate
-      : 0;
 
   /* Per-kind unit list — the shared list is FILTERED, not just reordered:
      Labour / Equipment hire only get time units (Day/Hour/Week/Month),
@@ -221,11 +212,6 @@ export function BoqItemDialog({
   const linkedMaterial = linkableMaterials.find((m) => m.id === materialId);
   const lockedUnit = linkedMaterial?.unit_of_measure?.trim() ?? "";
   const unitLocked = itemType === "material" && lockedUnit !== "";
-  /* The rate is FIXED to the linked material's standard unit cost — inventory
-     cost is the source of truth, so the BOQ line can never bill a different
-     rate than what inventory charges. */
-  const linkedRate = linkedMaterial?.standard_unit_cost ?? null;
-  const rateLocked = itemType === "material" && linkedRate != null;
   const lockedUnitInList = unitOptions.some(
     (u) => normalizeUnit(u) === normalizeUnit(lockedUnit)
   );
@@ -247,31 +233,11 @@ export function BoqItemDialog({
           ? `${timeUnitLabel} hired`
           : `${timeUnitLabel} of work`;
 
-  /* Budget check: in edit mode subtract the item's own current amount so we
-     measure the net effect of the change, not the double-counted row. */
-  const existingExcludingEdit =
-    mode === "edit" && item
-      ? Math.max(0, currentItemsTotal - (item.agreed_amount ?? 0))
-      : currentItemsTotal;
-  const projectedTotal = existingExcludingEdit + lineAmount;
-  const exceedsBudget = sectionBudget > 0 && projectedTotal > sectionBudget;
-  const overAmount = projectedTotal - sectionBudget;
-
-  function formatCurrency(v: number): string {
-    return `₹${Math.round(v).toLocaleString("en-IN")}`;
-  }
-
   function pickMaterial(id: string) {
     setMaterialId(id);
     const mat = linkableMaterials.find((m) => m.id === id);
     if (mat?.unit_of_measure?.trim()) {
-      /* the unit is locked to the linked material's unit_of_measure */
       setUnit(mat.unit_of_measure.trim());
-    }
-    /* the rate is FIXED to the inventory material's standard unit cost — no
-       mix-up between what inventory charges and what the BOQ line bills. */
-    if (mat?.standard_unit_cost != null) {
-      setRate(String(mat.standard_unit_cost));
     }
   }
 
@@ -325,21 +291,56 @@ export function BoqItemDialog({
       );
       return;
     }
-    if (isNaN(parsedRate) || parsedRate < 0) {
-      setError("Rate must be >= 0.");
-      return;
-    }
-    /* Locked-material rate: save the inventory cost verbatim — never a typed
-       value that slipped in before the link. */
-    const finalRate =
-      rateLocked && linkedRate != null ? Number(linkedRate) : parsedRate;
 
-    /* Budget-overrun gate: if this item pushes the section past its agreed
-       budget, ask first — default is to NOT proceed. */
-    if (exceedsBudget && !budgetAccepted) {
-      setShowBudgetWarning(true);
-      setError(null);
-      return;
+    /* Tracker config only applies to new kind=work items — defaults are
+       Material enabled (its cap is the item's agreed quantity). A linked
+       material line also forces Material tracking ON (the DB requires it to
+       log usage). Weights are auto = equal split among enabled trackers. */
+    const linkChosen = mode === "add" && linkMaterial && linkMaterialId !== "";
+    const effectiveMatEnabled = matEnabled || linkChosen;
+    const equipmentPlanRows = equipmentPlan
+      .filter((r) => r.name.trim() !== "" && parseFloat(r.usage) > 0)
+      .map((r) => ({
+        equipment_name: r.name.trim(),
+        planned_usage: parseFloat(r.usage),
+      }));
+    const trackerConfig: ProgressConfigInput | undefined =
+      mode === "add" && kind === "work"
+        ? {
+            material_enabled: effectiveMatEnabled,
+            labour_enabled: labEnabled,
+            labour_planned_target: labEnabled
+              ? parseFloat(labTarget) || null
+              : null,
+            equipment_enabled: eqEnabled,
+            equipment_plan: eqEnabled ? equipmentPlanRows : null,
+          }
+        : undefined;
+
+    if (linkChosen) {
+      const planned = parseFloat(linkPlannedQty);
+      if (isNaN(planned) || planned <= 0) {
+        setError("A planned material quantity greater than 0 is required.");
+        return;
+      }
+    }
+
+    if (trackerConfig) {
+      if (trackerConfig.labour_enabled &&
+          (!trackerConfig.labour_planned_target ||
+            trackerConfig.labour_planned_target <= 0)) {
+        setError("A labour cap (planned headcount) greater than 0 is required.");
+        return;
+      }
+      if (
+        trackerConfig.equipment_enabled &&
+        (!equipmentPlanRows || equipmentPlanRows.length === 0)
+      ) {
+        setError(
+          "Add at least one planned equipment (name + planned usage greater than 0)."
+        );
+        return;
+      }
     }
 
     setSaving(true);
@@ -350,10 +351,18 @@ export function BoqItemDialog({
       description: description.trim(),
       unit: finalUnit,
       agreed_quantity: parsedQty,
-      rate: finalRate,
       item_type: itemType,
       kind,
       material_id: materialId || null,
+      ...(trackerConfig ? { progressConfig: trackerConfig } : {}),
+      ...(linkChosen
+        ? {
+            materialLink: {
+              material_id: linkMaterialId,
+              planned_quantity: parseFloat(linkPlannedQty),
+            },
+          }
+        : {}),
     };
 
     const result =
@@ -368,13 +377,6 @@ export function BoqItemDialog({
     } else {
       setError(result.error ?? "Something went wrong.");
     }
-  }
-
-  function continueAnyway() {
-    setBudgetAccepted(true);
-    setShowBudgetWarning(false);
-    setError(null);
-    void handleSubmit();
   }
 
   const title =
@@ -402,26 +404,21 @@ export function BoqItemDialog({
         </div>
 
         <div className="px-6 py-5">
-          {/* Item type selector */}
-          <label className="mb-2 block text-sm font-medium">
-            What kind of line item?
-          </label>
-          <div className="mb-5 grid grid-cols-2 gap-3">
-            <TypeCard
-              selected={itemType === "work"}
-              onClick={() => setItemType("work")}
-              icon={<IconTag className="h-5 w-5" />}
-              label="Work done"
-              subtitle="Measurement, labour, equipment hire"
-            />
-            <TypeCard
-              selected={itemType === "material"}
-              onClick={() => setItemType("material")}
-              icon={<IconPackage className="h-5 w-5" />}
-              label="Material used"
-              subtitle="Consumption, used vs remaining"
-            />
-          </div>
+          {/* Line item type — static: all line items are Work done. Legacy
+              Material rows keep their type when edited. */}
+          <p className="mb-5 text-xs text-muted-foreground">
+            {mode === "edit" && itemType === "material" ? (
+              <>
+                Material line item — materials used are recorded through an
+                inventory movement linked to a work line item.
+              </>
+            ) : (
+              <>
+                Line item is a work-done item — materials used for it are logged
+                from the item&apos;s progress trackers (linked to the work item).
+              </>
+            )}
+          </p>
 
           {/* Section — editable when moving an existing item between sections */}
           {mode === "edit" && sections.length > 0 && (
@@ -446,9 +443,11 @@ export function BoqItemDialog({
             </div>
           )}
 
-          {/* Kind selector — only for Work done items; material rows have a
-              single legal kind ('material') so no selector is rendered */}
-          {itemType === "work" && (
+          {/* Kind selector — only when EDITING an item, so legacy Labour /
+              Equipment-hire rows stay changeable. New line items are always
+              kind=work (they are the only kind that carries a progress-tracker
+              config, seeded on insert). */}
+          {mode === "edit" && itemType === "work" && (
             <>
               <label className="mb-2 block text-sm font-medium">Kind</label>
               <div className="mb-5 flex gap-2">
@@ -570,70 +569,219 @@ export function BoqItemDialog({
             </div>
           </div>
 
-          {/* Rate */}
-          <div className="mb-4">
-            <label className="mb-1.5 block text-sm font-medium">
-              Rate (₹) per {unit || "unit"}
-            </label>
-            <input
-              type="number"
-              min="0"
-              step="any"
-              value={rate}
-              onChange={rateLocked ? undefined : (e) => setRate(e.target.value)}
-              disabled={rateLocked}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
-              placeholder="0"
-            />
-            {rateLocked && linkedRate != null && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Fixed to inventory cost: {formatCurrency(Number(linkedRate))} per{" "}
-                {lockedUnit || "unit"}. Unlink the material to change it.
-              </p>
-            )}
-          </div>
+          {/* Linked material — optional, new work items only. Auto-creates a
+              Material used line item under this item; logging material usage
+              then advances this work item's Material tracker AND the linked
+              material line together (from project stock). */}
+          {mode === "add" && itemType === "work" && kind === "work" && (
+            <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
+              <label className="flex items-center gap-3">
+                <input
+                  type="checkbox"
+                  checked={linkMaterial}
+                  onChange={(e) => {
+                    setLinkMaterial(e.target.checked);
+                    if (e.target.checked && linkPlannedQty === "") {
+                      setLinkPlannedQty(agreedQty || "");
+                    }
+                    if (e.target.checked) setMatEnabled(true);
+                  }}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+                <span className="text-sm font-medium">
+                  Link a Material used line to this item
+                </span>
+              </label>
 
-          {/* Line Amount (read-only) */}
-          <div className="rounded-lg bg-slate-50 px-4 py-3 dark:bg-zinc-800/50">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              Line Amount
-            </p>
-            <p className="mt-0.5 text-right text-lg font-bold tabular-nums">
-              {formatCurrency(lineAmount)}
-            </p>
-          </div>
+              {linkMaterial && (
+                <div className="mt-3 space-y-3">
+                  {linkableMaterials.length === 0 ? (
+                    <p className="text-xs text-amber-600">
+                      No materials on the inventory module for this project yet —
+                      add stock in the Inventory module first, then link it here.
+                    </p>
+                  ) : (
+                    <>
+                      <label className="block">
+                        <span className="mb-1 block text-xs text-muted-foreground">
+                          Material (from project stock)
+                        </span>
+                        <select
+                          value={linkMaterialId}
+                          onChange={(e) => setLinkMaterialId(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        >
+                          <option value="">Select material…</option>
+                          {linkableMaterials.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.unit_of_measure})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block text-xs text-muted-foreground">
+                          Planned quantity (
+                          {linkableMaterials.find((m) => m.id === linkMaterialId)
+                            ?.unit_of_measure ??
+                            linkableMaterials[0]?.unit_of_measure ??
+                            "unit"}
+                          )
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={linkPlannedQty}
+                          onChange={(e) => setLinkPlannedQty(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                          placeholder="e.g. 150"
+                        />
+                      </label>
+                      <p className="text-xs text-muted-foreground">
+                        A Material used line item is created in the same section.
+                        Logging material for this work item deducts stock and
+                        advances both trackers.
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
-          {/* Budget-overrun warning — blocks save until the user explicitly
-              chooses to proceed (or reviews/cancels). */}
-          {showBudgetWarning && exceedsBudget && (
-            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 dark:border-red-900/40 dark:bg-red-900/10">
-              <p className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
-                <IconAlertTriangle className="h-4 w-4 shrink-0" />
-                This item exceeds the section budget
-              </p>
-              <p className="mt-1.5 text-xs leading-relaxed text-red-600/90 dark:text-red-400/90">
-                Budget: {formatInr(sectionBudget)} · Section total after adding:{" "}
-                {formatInr(projectedTotal)} ({formatInr(overAmount)} over)
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Do you want to proceed even after going over the budget?
-              </p>
-              <div className="mt-3 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowBudgetWarning(false)}
-                  className="rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-red-100 dark:border-red-900/40 dark:bg-zinc-900 dark:hover:bg-red-900/20"
-                >
-                  Review item
-                </button>
-                <button
-                  type="button"
-                  onClick={continueAnyway}
-                  className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-red-700"
-                >
-                  Continue anyway
-                </button>
+          {/* Progress trackers — optional, for new kind=work items only.
+              Defaults to Material enabled (cap = the item's agreed quantity).
+              Weights are auto-computed as an equal split among enabled
+              trackers — no manual %. */}
+          {mode === "add" && itemType === "work" && kind === "work" && (
+            <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
+              <p className="mb-3 text-sm font-medium">Progress trackers</p>
+
+              <div className="space-y-3">
+                <label className="flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    checked={matEnabled}
+                    onChange={(e) => setMatEnabled(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span className="w-40 text-sm">Material progress</span>
+                  <span className="text-xs text-muted-foreground">
+                    cap = item&apos;s agreed / linked planned qty
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    checked={labEnabled}
+                    onChange={(e) => setLabEnabled(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span className="w-40 text-sm">Labour (headcount)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    disabled={!labEnabled}
+                    placeholder="Planned headcount"
+                    value={labTarget}
+                    onChange={(e) => setLabTarget(e.target.value)}
+                    className="w-32 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                </label>
+
+                <label className="flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    checked={eqEnabled}
+                    onChange={(e) => {
+                      setEqEnabled(e.target.checked);
+                      if (e.target.checked && equipmentPlan.length === 0) {
+                        setEquipmentPlan([{ name: "", usage: "" }]);
+                      }
+                    }}
+                    className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span className="text-sm">Equipment</span>
+                  <span className="text-xs text-muted-foreground">
+                    planned list — each row = name + planned usage
+                  </span>
+                </label>
+
+                {eqEnabled && (
+                  <div className="mt-2 space-y-2">
+                    {equipmentPlan.map((row, i) => (
+                      <div
+                        key={i}
+                        className="grid grid-cols-[minmax(0,1fr)_4.5rem_auto] items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={row.name}
+                          onChange={(e) =>
+                            setEquipmentPlan((prev) =>
+                              prev.map((r, idx) =>
+                                idx === i ? { ...r, name: e.target.value } : r
+                              )
+                            )
+                          }
+                          placeholder="Equipment name"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={row.usage}
+                          onChange={(e) =>
+                            setEquipmentPlan((prev) =>
+                              prev.map((r, idx) =>
+                                idx === i ? { ...r, usage: e.target.value } : r
+                              )
+                            )
+                          }
+                          placeholder="Usage"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEquipmentPlan((prev) =>
+                              prev.filter((_, idx) => idx !== i)
+                            );
+                          }}
+                          aria-label="Remove equipment"
+                          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-slate-100 hover:text-red-600 dark:hover:bg-zinc-800"
+                        >
+                          <IconX className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEquipmentPlan((prev) => [
+                          ...prev,
+                          { name: "", usage: "" },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:border-slate-400 hover:text-foreground dark:border-zinc-700"
+                    >
+                      <IconPlus className="h-3.5 w-3.5" />
+                      Add equipment
+                    </button>
+                  </div>
+                )}
               </div>
+
+              <p className="mt-3 text-xs text-muted-foreground">
+                Weights are automatic — an equal split across the enabled
+                trackers (e.g. 2 trackers = 50/50), so the overall progress on
+                this item updates live as you log material, labour and
+                equipment usage.
+              </p>
             </div>
           )}
 
@@ -653,7 +801,7 @@ export function BoqItemDialog({
           </button>
           <button
             type="button"
-            disabled={saving || showBudgetWarning}
+            disabled={saving}
             onClick={handleSubmit}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
@@ -666,41 +814,5 @@ export function BoqItemDialog({
         </div>
       </div>
     </div>
-  );
-}
-
-function TypeCard({
-  selected,
-  onClick,
-  icon,
-  label,
-  subtitle,
-}: {
-  selected: boolean;
-  onClick: () => void;
-  icon: React.ReactNode;
-  label: string;
-  subtitle: string;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex items-start gap-3 rounded-xl border-2 p-4 text-left transition ${
-        selected
-          ? "border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-900/20"
-          : "border-slate-200 bg-white hover:border-slate-300 dark:border-zinc-700 dark:bg-zinc-800 dark:hover:border-zinc-600"
-      }`}
-    >
-      <div
-        className={`mt-0.5 ${selected ? "text-blue-600 dark:text-blue-400" : "text-muted-foreground"}`}
-      >
-        {icon}
-      </div>
-      <div>
-        <p className="text-sm font-medium">{label}</p>
-        <p className="mt-0.5 text-xs text-muted-foreground">{subtitle}</p>
-      </div>
-    </button>
   );
 }

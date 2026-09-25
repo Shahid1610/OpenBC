@@ -11,19 +11,28 @@ import {
   IconEdit,
   IconTrash,
   IconHistory,
+  IconGauge,
   IconBulb,
   IconLoader2,
+  IconLink,
 } from "@tabler/icons-react";
 import type {
   BoqDashboardData,
   BoqItem,
   BoqMeasurementLog,
   BoqItemType,
+  BoqItemProgressConfig,
+  BoqLabourLog,
+  BoqEquipmentLog,
+  BoqEquipmentPlan,
+  BoqMaterialIssue,
+  BoqMaterial,
   BoqProjectPhase,
   SectionSummary,
 } from "./types";
 import { BoqItemDialog } from "./boq-item-dialog";
 import { MeasurementLogDialog } from "./measurement-log-dialog";
+import { ProgressTrackerPanel } from "./progress-tracker-panel";
 import { MaterialRequestDialog } from "../procurement/material-request-dialog";
 import type { Material, Vendor } from "../procurement/types";
 import {
@@ -36,12 +45,6 @@ import {
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
-
-function formatInr(value: number): string {
-  if (value >= 1_00_00_000) return `₹${(value / 1_00_00_000).toFixed(2)}Cr`;
-  if (value >= 1_00_000) return `₹${(value / 1_00_000).toFixed(1)}L`;
-  return `₹${Math.round(value).toLocaleString("en-IN")}`;
-}
 
 function fmtQty(v: number): string {
   return Number(v.toFixed(2)).toLocaleString("en-IN");
@@ -157,7 +160,24 @@ export function BoqDashboard({
   data,
   initialLogItemId,
 }: BoqDashboardProps) {
-  const { items, sections, logs, materials, inventoryMaterials, phases, progressMap, estimate, isOwner } = data;
+  const {
+    items,
+    sections,
+    logs,
+    materials,
+    inventoryMaterials,
+    phases,
+    progressMap,
+    progressConfigs,
+    labourLogs,
+    equipmentLogs,
+    equipmentPlan,
+    milestoneProgress,
+    milestoneStatuses,
+    stockMaterials,
+    estimate,
+    isOwner,
+  } = data;
 
   /* ---- Derived unit list ----
      The materials catalog is the source of units, but it doesn't guarantee
@@ -204,39 +224,24 @@ export function BoqDashboard({
 
     return sections.map((section) => {
       const secItems = itemsBySection.get(section.id) ?? [];
-      const clientPrice = section.agreed_amount ?? 0;
-      let itemsInBoq = 0;
-      let valueDone = 0;
+      let agreedQty = 0;
+      let measuredQty = 0;
       let workCount = 0;
       let materialCount = 0;
 
       for (const item of secItems) {
-        itemsInBoq += item.agreed_amount;
+        agreedQty += item.agreed_quantity;
         const prog = progressMap[item.id];
         const measured = prog ? prog.measured_quantity : 0;
-        valueDone += measured * item.rate;
+        measuredQty += measured;
         if (item.item_type === "work") workCount++;
         else materialCount++;
       }
 
       const progressPct =
-        itemsInBoq > 0
-          ? Math.round((valueDone / itemsInBoq) * 1000) / 10
+        agreedQty > 0
+          ? Math.round((measuredQty / agreedQty) * 1000) / 10
           : 0;
-
-      let statusPill: string;
-      let statusColor: "green" | "red" | "gray";
-      const diff = itemsInBoq - clientPrice;
-      if (Math.abs(diff) < 0.01 || clientPrice === 0) {
-        statusPill = "on budget";
-        statusColor = "gray";
-      } else if (diff > 0) {
-        statusPill = `${formatInr(Math.abs(diff))} over`;
-        statusColor = "red";
-      } else {
-        statusPill = `${formatInr(Math.abs(diff))} under`;
-        statusColor = "green";
-      }
 
       return {
         section,
@@ -244,12 +249,9 @@ export function BoqDashboard({
         itemCount: secItems.length,
         workCount,
         materialCount,
-        clientPrice,
-        itemsInBoq,
-        valueDone,
+        agreedQty,
+        measuredQty,
         progressPct,
-        statusPill,
-        statusColor,
       };
     });
   }, [sections, items, progressMap]);
@@ -257,46 +259,45 @@ export function BoqDashboard({
   /* ---- Overall stats ---- */
   const overallStats = useMemo(() => {
     let totalAgreed = 0;
-    let totalValueDone = 0;
+    let totalMeasured = 0;
     let workAgreed = 0;
-    let workValueDone = 0;
+    let workMeasured = 0;
     let materialAgreed = 0;
-    let materialValueDone = 0;
+    let materialMeasured = 0;
 
     for (const item of items) {
-      totalAgreed += item.agreed_amount;
+      totalAgreed += item.agreed_quantity;
       const prog = progressMap[item.id];
       const measured = prog ? prog.measured_quantity : 0;
-      const vd = measured * item.rate;
-      totalValueDone += vd;
+      totalMeasured += measured;
       if (item.item_type === "work") {
-        workAgreed += item.agreed_amount;
-        workValueDone += vd;
+        workAgreed += item.agreed_quantity;
+        workMeasured += measured;
       } else {
-        materialAgreed += item.agreed_amount;
-        materialValueDone += vd;
+        materialAgreed += item.agreed_quantity;
+        materialMeasured += measured;
       }
     }
 
     const overallPct =
       totalAgreed > 0
-        ? Math.round((totalValueDone / totalAgreed) * 1000) / 10
+        ? Math.round((totalMeasured / totalAgreed) * 1000) / 10
         : 0;
     const workPct =
       workAgreed > 0
-        ? Math.round((workValueDone / workAgreed) * 1000) / 10
+        ? Math.round((workMeasured / workAgreed) * 1000) / 10
         : 0;
     const materialPct =
       materialAgreed > 0
-        ? Math.round((materialValueDone / materialAgreed) * 1000) / 10
+        ? Math.round((materialMeasured / materialAgreed) * 1000) / 10
         : 0;
 
     return {
       overallPct,
       workPct,
       materialPct,
-      valueDone: totalValueDone,
-      budgetLeft: totalAgreed - totalValueDone,
+      totalAgreed,
+      totalMeasured,
     };
   }, [items, progressMap]);
 
@@ -324,6 +325,9 @@ export function BoqDashboard({
   }>({ open: false, mode: "add" });
 
   const [expandedHistory, setExpandedHistory] = useState<Set<string>>(
+    new Set()
+  );
+  const [expandedTrackers, setExpandedTrackers] = useState<Set<string>>(
     new Set()
   );
   const [requestDialog, setRequestDialog] = useState<{
@@ -411,6 +415,15 @@ export function BoqDashboard({
     });
   }
 
+  function toggleTrackers(itemId: string) {
+    setExpandedTrackers((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  }
+
   async function handleDelete() {
     if (!deleteConfirm) return;
     setDeleteError(null);
@@ -441,9 +454,6 @@ export function BoqDashboard({
   const openCount = expandedSections.size;
 
   /* ---- RENDER ---- */
-  const dialogSection = itemDialog.sectionId
-    ? sectionSummaries.find((s) => s.section.id === itemDialog.sectionId)
-    : undefined;
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-zinc-950">
       <div className="mx-auto max-w-7xl px-6 py-8">
@@ -477,18 +487,7 @@ export function BoqDashboard({
               </span>
             </div>
             <div className="text-sm text-muted-foreground">
-              {items.length} line items ·{" "}
-              {formatInr(estimate.total_amount)} of{" "}
-              {formatInr(
-                items.reduce((s, i) => s + i.agreed_amount, 0)
-              )}{" "}
-              budget used
-              {/*
-                NOTE: "budget used" is inherited from the reference screenshot's
-                phrasing — A = estimate total_amount, B = current BOQ total (sum
-                agreed_amount). This describes how much of the original estimate
-                carried forward into the BOQ, not spend/actuals.
-              */}
+              {items.length} line items carried from the estimate
             </div>
           </div>
         )}
@@ -517,7 +516,7 @@ export function BoqDashboard({
             <div>
               <h2 className="text-base font-semibold">Overall BOQ Progress</h2>
               <p className="text-xs text-muted-foreground">
-                cost-weighted across all categories
+                quantity-weighted across all categories
               </p>
             </div>
             <span className="text-2xl font-bold text-emerald-600">
@@ -549,15 +548,15 @@ export function BoqDashboard({
             />
             <StatPill
               icon={null}
-              label="Value done"
-              value={formatInr(overallStats.valueDone)}
+              label="Measured"
+              value={fmtQty(overallStats.totalMeasured)}
               color="text-emerald-600 dark:text-emerald-400"
             />
             <StatPill
               icon={null}
-              label="Budget left"
-              value={formatInr(overallStats.budgetLeft)}
-              color={overallStats.budgetLeft < 0 ? "text-red-600" : "text-emerald-600 dark:text-emerald-400"}
+              label="Agreed qty"
+              value={fmtQty(overallStats.totalAgreed)}
+              color="text-slate-600 dark:text-zinc-400"
             />
           </div>
         </div>
@@ -650,10 +649,22 @@ export function BoqDashboard({
                   setLogDialog({ open: true, mode: "add", item })
                 }
                 onToggleHistory={(item) => toggleHistory(item.id)}
+                onToggleTrackers={(item) => toggleTrackers(item.id)}
                 onRequest={(item) => openRequestDialog(item)}
                 logs={logs}
                 expandedHistory={expandedHistory}
+                expandedTrackers={expandedTrackers}
                 getProgress={getProgress}
+                progressConfigs={progressConfigs}
+                labourLogs={labourLogs}
+                equipmentLogs={equipmentLogs}
+                equipmentPlan={equipmentPlan}
+                milestoneProgress={milestoneProgress}
+                milestoneStatuses={milestoneStatuses}
+                stockMaterials={stockMaterials}
+                inventoryMaterials={inventoryMaterials}
+                materialIssues={data.materialIssues}
+                currentUserId={data.currentUserId}
                 phases={phases}
                 onSetPhase={(sectionId, phaseId) =>
                   handleSetSectionPhase(sectionId, phaseId)
@@ -795,8 +806,6 @@ export function BoqDashboard({
         item={itemDialog.item ?? null}
         units={unitList}
         linkableMaterials={inventoryMaterials}
-        sectionBudget={dialogSection?.clientPrice ?? 0}
-        currentItemsTotal={dialogSection?.itemsInBoq ?? 0}
         onSuccess={() => window.location.reload()}
       />
 
@@ -965,10 +974,22 @@ function SectionCard({
   onDeleteItem,
   onMeasure,
   onToggleHistory,
+  onToggleTrackers,
   onRequest,
   logs,
   expandedHistory,
+  expandedTrackers,
   getProgress,
+  progressConfigs,
+  labourLogs,
+  equipmentLogs,
+  equipmentPlan,
+  milestoneProgress,
+  milestoneStatuses,
+  stockMaterials,
+  inventoryMaterials,
+  materialIssues,
+  currentUserId,
   phases,
   onSetPhase,
 }: {
@@ -981,19 +1002,25 @@ function SectionCard({
   onDeleteItem: (item: BoqItem) => void;
   onMeasure: (item: BoqItem) => void;
   onToggleHistory: (item: BoqItem) => void;
+  onToggleTrackers: (item: BoqItem) => void;
   onRequest: (item: BoqItem) => void;
   logs: BoqMeasurementLog[];
   expandedHistory: Set<string>;
+  expandedTrackers: Set<string>;
   getProgress: (item: BoqItem) => number;
+  progressConfigs: Record<string, BoqItemProgressConfig>;
+  labourLogs: Record<string, BoqLabourLog[]>;
+  equipmentLogs: Record<string, BoqEquipmentLog[]>;
+  equipmentPlan: Record<string, BoqEquipmentPlan[]>;
+  milestoneProgress: Record<string, number>;
+  milestoneStatuses: Record<string, string>;
+  stockMaterials: Record<string, number>;
+  inventoryMaterials: BoqMaterial[];
+  materialIssues: Record<string, BoqMaterialIssue[]>;
+  currentUserId: string;
   phases: BoqProjectPhase[];
   onSetPhase: (sectionId: string, phaseId: string | null) => void;
 }) {
-  const statusColorMap = {
-    green: "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400",
-    red: "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400",
-    gray: "bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400",
-  };
-
   return (
     <div className="mb-4 overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
       {/* Header — always visible */}
@@ -1018,12 +1045,7 @@ function SectionCard({
         </button>
         <div className="flex items-center gap-3">
           <span className="text-xs text-muted-foreground">
-            {formatInr(ss.clientPrice)} agreed · {ss.progressPct}% done
-          </span>
-          <span
-            className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusColorMap[ss.statusColor]}`}
-          >
-            {ss.statusPill}
+            {fmtQty(ss.agreedQty)} units agreed · {ss.progressPct}% done
           </span>
           {isOwner && phases.length > 0 && (
             <label className="flex items-center gap-1.5">
@@ -1068,14 +1090,17 @@ function SectionCard({
           {/* Stats row */}
           <div className="mb-4 grid grid-cols-4 gap-3">
             <MiniStat
-              label="Client Price"
-              value={formatInr(ss.clientPrice)}
+              label="Agreed Qty"
+              value={fmtQty(ss.agreedQty)}
             />
             <MiniStat
-              label="Items in BOQ"
-              value={formatInr(ss.itemsInBoq)}
+              label="Measured"
+              value={fmtQty(ss.measuredQty)}
             />
-            <MiniStat label="Value done" value={formatInr(ss.valueDone)} />
+            <MiniStat
+              label="Remaining"
+              value={fmtQty(Math.max(0, ss.agreedQty - ss.measuredQty))}
+            />
             <div>
               <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
                 Progress
@@ -1105,8 +1130,6 @@ function SectionCard({
                   <th className="px-2 py-2 font-medium text-right">Done</th>
                   <th className="px-2 py-2 font-medium text-right">Left</th>
                   <th className="px-2 py-2 font-medium">% Progress</th>
-                  <th className="px-2 py-2 font-medium text-right">Rate</th>
-                  <th className="px-2 py-2 font-medium text-right">Amount</th>
                   <th className="px-2 py-2 font-medium text-right">Actions</th>
                 </tr>
               </thead>
@@ -1118,9 +1141,10 @@ function SectionCard({
                     item.agreed_quantity > 0
                       ? Math.round((measured / item.agreed_quantity) * 1000) / 10
                       : 0;
-                  const amount = measured * item.rate;
                   const isWork = item.item_type === "work";
+                  const hasTrackers = item.kind === "work";
                   const historyOpen = expandedHistory.has(item.id);
+                  const trackersOpen = hasTrackers && expandedTrackers.has(item.id);
                   const historyRows = historyOpen
                     ? buildHistoryRows(item, logs)
                     : [];
@@ -1139,6 +1163,12 @@ function SectionCard({
                           >
                             {kindLabel(item.kind)}
                           </span>
+                          {item.linked_material_item && (
+                            <span className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/20 dark:text-blue-400">
+                              <IconLink className="h-3 w-3" />
+                              Material linked
+                            </span>
+                          )}
                           <span className="text-[11px] text-muted-foreground">
                             {item.unit}
                           </span>
@@ -1173,12 +1203,6 @@ function SectionCard({
                           <span className="text-xs tabular-nums">{pct}%</span>
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
-                        ₹{item.rate.toLocaleString("en-IN")}
-                      </td>
-                      <td className="whitespace-nowrap px-2 py-3 text-right font-medium tabular-nums">
-                        {formatInr(amount)}
-                      </td>
                       <td className="px-2 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           {/* Measure / Log Use */}
@@ -1209,6 +1233,24 @@ function SectionCard({
                           >
                             <IconHistory className="h-4 w-4" />
                           </button>
+
+                          {/* Trackers — per-tracker progress panel for
+                              kind=work items */}
+                          {hasTrackers && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleTrackers(item)}
+                              aria-pressed={trackersOpen}
+                              title="Configure progress trackers"
+                              className={`rounded-md p-1 transition ${
+                                trackersOpen
+                                  ? "text-primary"
+                                  : "text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              <IconGauge className="h-4 w-4" />
+                            </button>
+                          )}
 
                           {/* Request — opens the embedded Procurement
                               material-request dialog for this item (§8). */}
@@ -1251,7 +1293,7 @@ function SectionCard({
                       {/* §6c inline history — measured entries + 20% milestone badges */}
                       {historyOpen && (
                         <tr className="border-b bg-slate-50/70 dark:border-zinc-800 dark:bg-zinc-800/40">
-                          <td colSpan={9} className="px-4 py-3">
+                          <td colSpan={7} className="px-4 py-3">
                             <div className="mb-2 text-[11px] text-muted-foreground">
                               Every measured entry — milestones show when each
                               20% step was crossed
@@ -1336,6 +1378,37 @@ function SectionCard({
                                 </tbody>
                               </table>
                             )}
+                          </td>
+                        </tr>
+                      )}
+
+                      {/* Progress trackers — optional per-tracker panel */}
+                      {trackersOpen && (
+                        <tr className="border-b bg-slate-50/70 dark:border-zinc-800 dark:bg-zinc-800/40">
+                          <td colSpan={7} className="px-4 py-3">
+                            <ProgressTrackerPanel
+                              projectId={ss.section.project_id}
+                              item={item}
+                              measured={measured}
+                              config={progressConfigs[item.id]}
+                              labourLogs={labourLogs[item.id] ?? []}
+                              equipmentLogs={equipmentLogs[item.id] ?? []}
+                              equipmentPlan={equipmentPlan[item.id] ?? []}
+                              milestoneProgress={
+                                milestoneProgress[item.id] != null
+                                  ? milestoneProgress[item.id]
+                                  : null
+                              }
+                              milestoneStatus={
+                                milestoneStatuses[item.id] ?? null
+                              }
+                              stockMaterials={stockMaterials}
+                              inventoryMaterials={inventoryMaterials}
+                              materialIssues={materialIssues[item.id] ?? []}
+                              currentUserId={currentUserId}
+                              isOwner={isOwner}
+                              onChanged={() => window.location.reload()}
+                            />
                           </td>
                         </tr>
                       )}
