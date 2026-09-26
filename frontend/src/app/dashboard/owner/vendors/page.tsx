@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 
+
 import { createClient } from "@/lib/supabase/server";
 import BackToDashboard from "@/components/shared/back-to-dashboard";
 
