@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { IconX, IconPlus } from "@tabler/icons-react";
-import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial, BoqSection } from "./types";
+import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial, BoqSection, BoqItemMaterial } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
 import type { ProgressConfigInput } from "./actions";
 
@@ -97,6 +97,64 @@ function prioritizedUnits(units: string[], priority: string[]): string[] {
   return [...matched, ...rest];
 }
 
+/* Authoritative unit list for WORK line items — the dropdown ONLY offers
+   these canonical units for work kind, regardless of what the materials
+   catalog stores. Synonyms map to the canonical label; anything else that
+   doesn't map to one of these eight is removed from the work picker. */
+const WORK_UNIT_ALLOWLIST: Record<string, string> = {
+  cum: "Cum",
+  "cu m": "Cum",
+  "cubic meter": "Cum",
+  "cubic metre": "Cum",
+  "cubic meters": "Cum",
+  "cubic metres": "Cum",
+  sqm: "Sqm",
+  "sq m": "Sqm",
+  "square meter": "Sqm",
+  "square metre": "Sqm",
+  "square meters": "Sqm",
+  "square metres": "Sqm",
+  m: "m",
+  mtr: "m",
+  mtrs: "m",
+  mt: "m",
+  metre: "m",
+  metres: "m",
+  meter: "m",
+  meters: "m",
+  kg: "Kg",
+  kgs: "Kg",
+  kilogram: "Kg",
+  kilograms: "Kg",
+  ton: "Ton",
+  tons: "Ton",
+  tonne: "Ton",
+  tonnes: "Ton",
+  nos: "Nos",
+  no: "Nos",
+  sqft: "Sqft",
+  "sq ft": "Sqft",
+  "square feet": "Sqft",
+  "square foot": "Sqft",
+  litre: "Litre",
+  litres: "Litre",
+  liter: "Litre",
+  liters: "Litre",
+  lt: "Litre",
+};
+
+function workUnitOptions(units: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const u of units) {
+    const label = WORK_UNIT_ALLOWLIST[normalizeUnit(u)];
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    out.push(label);
+  }
+  return out;
+}
+
 interface BoqItemDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -108,6 +166,8 @@ interface BoqItemDialogProps {
   item?: BoqItem | null;
   units: string[];
   linkableMaterials: BoqMaterial[];
+  /* Existing material components for the item being edited (20261002000000). */
+  initialMaterials?: BoqItemMaterial[];
   onSuccess: () => void;
 }
 
@@ -122,6 +182,7 @@ export function BoqItemDialog({
   item,
   units,
   linkableMaterials,
+  initialMaterials,
   onSuccess,
 }: BoqItemDialogProps) {
   /* Type is fixed: every line item is a Work-done item. Only legacy Material
@@ -155,6 +216,14 @@ export function BoqItemDialog({
   const [linkMaterialId, setLinkMaterialId] = useState("");
   const [linkPlannedQty, setLinkPlannedQty] = useState("");
 
+  /* Material components / BOM (20261002000000) — multiple inventory materials
+     this work item consumes, each with a required quantity. Drives the
+     per-material progress tracker. */
+  const [materialRows, setMaterialRows] = useState<{
+    material_id: string;
+    quantity: string;
+  }[]>([]);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -175,6 +244,12 @@ export function BoqItemDialog({
       setLinkMaterial(false);
       setLinkMaterialId("");
       setLinkPlannedQty("");
+      setMaterialRows(
+        (initialMaterials ?? []).map((m) => ({
+          material_id: m.material_id,
+          quantity: String(m.required_quantity),
+        }))
+      );
     }
   }, [open, item, sectionId]);
 
@@ -193,31 +268,44 @@ export function BoqItemDialog({
   const parsedQty = parseFloat(agreedQty);
 
   /* Per-kind unit list — the shared list is FILTERED, not just reordered:
-     Labour / Equipment hire only get time units (Day/Hour/Week/Month),
-     Work / Material only get measurement units (Kg, Cum, Nos, ...). No
-     "kg" or "bricks" on a labour item, no "Day" on a material item. */
+     Labour / Equipment hire only get time units (Day/Hour/Week/Month).
+     Work items only get the canonical WORK_UNIT_ALLOWLIST (Cum, Sqm, m, Kg,
+     Ton, Nos, Sqft, Litre) — every other unit is removed from the picker.
+     Legacy Material rows keep the full measurement unit list, unchanged. */
   const isTimeKind = kind === "labour" || kind === "equipment_hire";
   const kindFilteredUnits = isTimeKind
     ? units.filter((u) => TIME_UNIT_KEYS.has(normalizeUnit(u)))
     : units.filter((u) => !TIME_UNIT_KEYS.has(normalizeUnit(u)));
-  const unitOptions = isTimeKind
-    ? prioritizedUnits(
-        kindFilteredUnits,
-        kind === "labour" ? LABOUR_UNIT_PRIORITY : EQUIPMENT_UNIT_PRIORITY
-      )
-    : prioritizedUnits(kindFilteredUnits, WORK_UNIT_PRIORITY);
+  let unitOptions: string[];
+  if (isTimeKind) {
+    unitOptions = prioritizedUnits(
+      kindFilteredUnits,
+      kind === "labour" ? LABOUR_UNIT_PRIORITY : EQUIPMENT_UNIT_PRIORITY
+    );
+  } else if (kind === "work") {
+    unitOptions = workUnitOptions(kindFilteredUnits);
+  } else {
+    unitOptions = prioritizedUnits(kindFilteredUnits, WORK_UNIT_PRIORITY);
+  }
 
   /* Linked material and its unit — when a material is linked, the unit is
-     locked to the material's unit_of_measure (no other unit is allowed). */
+     locked to the material's unit_of_measure (no other unit is allowed).
+     The current unit is always kept visible even when it maps to nothing in
+     the picker (special material unit, or a legacy value), so edits never
+     blank out. */
   const linkedMaterial = linkableMaterials.find((m) => m.id === materialId);
   const lockedUnit = linkedMaterial?.unit_of_measure?.trim() ?? "";
   const unitLocked = itemType === "material" && lockedUnit !== "";
   const lockedUnitInList = unitOptions.some(
     (u) => normalizeUnit(u) === normalizeUnit(lockedUnit)
   );
-  const displayUnitOptions = unitLocked && !lockedUnitInList
-    ? [lockedUnit, ...unitOptions]
-    : unitOptions;
+  const currentUnitMissing =
+    unit.trim() !== "" &&
+    !unitOptions.some((u) => normalizeUnit(u) === normalizeUnit(unit));
+  const displayUnitOptions =
+    (unitLocked && !lockedUnitInList) || currentUnitMissing
+      ? [unit.trim(), ...unitOptions].filter((u) => u !== "")
+      : unitOptions;
 
   /* Agreed-quantity placeholder adapts to the selected unit for every work
      type kind — Labour ("Days of labour"), Equipment hire ("Days hired"),
@@ -343,6 +431,35 @@ export function BoqItemDialog({
       }
     }
 
+    /* Material components (BOM) — every row must have a material and a
+       positive required quantity; a material can only appear once. */
+    const bomRows = materialRows
+      .map((r) => ({
+        material_id: r.material_id,
+        quantity: parseFloat(r.quantity),
+      }))
+      .filter((r) => r.material_id !== "");
+    const invalidBom = bomRows.find((r) => isNaN(r.quantity) || r.quantity <= 0);
+    if (invalidBom) {
+      setError("Each required material needs a quantity greater than 0.");
+      return;
+    }
+    const seenMaterials = new Set<string>();
+    for (const r of bomRows) {
+      if (seenMaterials.has(r.material_id)) {
+        setError("A material can only be added once to the required list.");
+        return;
+      }
+      seenMaterials.add(r.material_id);
+    }
+    const itemMaterials =
+      itemType === "work" && kind === "work"
+        ? bomRows.map((r) => ({
+            material_id: r.material_id,
+            required_quantity: r.quantity,
+          }))
+        : null;
+
     setSaving(true);
     setError(null);
 
@@ -355,6 +472,7 @@ export function BoqItemDialog({
       kind,
       material_id: materialId || null,
       ...(trackerConfig ? { progressConfig: trackerConfig } : {}),
+      ...(itemMaterials ? { itemMaterials } : {}),
       ...(linkChosen
         ? {
             materialLink: {
@@ -381,7 +499,7 @@ export function BoqItemDialog({
 
   const title =
     mode === "add"
-      ? `Add Line Item — ${sectionName}`
+      ? `Add Work Line Item — ${sectionName}`
       : `Edit Item — IT${item?.item_number ?? ""}`;
 
   return (
@@ -646,6 +764,103 @@ export function BoqItemDialog({
                     </>
                   )}
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* Required materials (BOM) — this work item consumes multiple inventory
+              materials, each with a required quantity. The Material tracker
+              logs usage per listed material (from project stock) and reports
+              per-material progress. */}
+          {itemType === "work" && kind === "work" && (
+            <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
+              <p className="mb-3 text-sm font-medium">
+                Required materials (BOM)
+              </p>
+              {linkableMaterials.length === 0 ? (
+                <p className="text-xs text-amber-600">
+                  No materials in this project&apos;s inventory yet — add stock
+                  in the Inventory module first, then list them here.
+                </p>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    {materialRows.map((row, i) => (
+                      <div
+                        key={i}
+                        className="grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2"
+                      >
+                        <select
+                          value={row.material_id}
+                          onChange={(e) =>
+                            setMaterialRows((prev) =>
+                              prev.map((r, idx) =>
+                                idx === i
+                                  ? { ...r, material_id: e.target.value }
+                                  : r
+                              )
+                            )
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        >
+                          <option value="">Select material…</option>
+                          {linkableMaterials.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.name} ({m.unit_of_measure})
+                              {m.item_code ? ` • ${m.item_code}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={row.quantity}
+                          onChange={(e) =>
+                            setMaterialRows((prev) =>
+                              prev.map((r, idx) =>
+                                idx === i
+                                  ? { ...r, quantity: e.target.value }
+                                  : r
+                              )
+                            )
+                          }
+                          placeholder="Qty"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setMaterialRows((prev) =>
+                              prev.filter((_, idx) => idx !== i)
+                            )
+                          }
+                          aria-label="Remove material"
+                          className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition hover:bg-slate-100 hover:text-red-600 dark:hover:bg-zinc-800"
+                        >
+                          <IconX className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMaterialRows((prev) => [
+                        ...prev,
+                        { material_id: "", quantity: "" },
+                      ])
+                    }
+                    className="mt-2 inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:border-slate-400 hover:text-foreground dark:border-zinc-700"
+                  >
+                    <IconPlus className="h-3.5 w-3.5" />
+                    Add material
+                  </button>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Logging material usage deducts stock and moves each listed
+                    material&apos;s required-quantity progress on this item.
+                  </p>
+                </>
               )}
             </div>
           )}

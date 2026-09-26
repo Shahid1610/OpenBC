@@ -49,6 +49,21 @@ export type EstimateSqftEntry = {
   updated_at: string
 }
 
+export type EstimateOtherLineType = "fixed_amount" | "percent_contract"
+
+export type EstimateOtherEntry = {
+  id: string
+  estimate_id: string
+  item_number: number
+  line_type: EstimateOtherLineType
+  description: string
+  amount_value: number | null
+  percent_value: number | null
+  amount: number
+  created_at: string
+  updated_at: string
+}
+
 export type EstimateListItem = {
   id: string
   estimate_number: string | null
@@ -73,6 +88,7 @@ export type EstimateListItem = {
 export type EstimateDetail = EstimateListItem & {
   categories: EstimateCategoryRow[]
   sqft_entries: EstimateSqftEntry[]
+  other_entries: EstimateOtherEntry[]
 }
 
 export type CreateEstimateInput = {
@@ -97,6 +113,19 @@ export type UpdateSqftEntryInput = {
   description?: string
   area_sqft?: number
   rate_per_sqft?: number
+}
+
+export type CreateOtherEntryInput = {
+  line_type: EstimateOtherLineType
+  description?: string
+  amount_value?: number
+  percent_value?: number
+}
+
+export type UpdateOtherEntryInput = {
+  description?: string
+  amount_value?: number
+  percent_value?: number
 }
 
 export type ConvertEstimateInput = {
@@ -465,6 +494,21 @@ export async function getEstimateById(
 
   const sqftRows = sqftResult ?? []
 
+  const {
+    data: otherResult,
+    error: otherError,
+  } = await supabase
+    .from("estimate_other_entries")
+    .select("*")
+    .eq("estimate_id", estimateId)
+    .order("item_number", { ascending: true })
+
+  if (otherError) {
+    return { data: null, error: otherError.message }
+  }
+
+  const otherRows = otherResult ?? []
+
   const total = Number(estimate.total_amount ?? 0)
 
   const categoryTotal = categoryRows.length
@@ -506,6 +550,20 @@ export async function getEstimateById(
         description: row.description,
         area_sqft: Number(row.area_sqft),
         rate_per_sqft: Number(row.rate_per_sqft),
+        amount: Number(row.amount),
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      })),
+      other_entries: otherRows.map((row) => ({
+        id: row.id,
+        estimate_id: row.estimate_id,
+        item_number: row.item_number,
+        line_type: row.line_type as EstimateOtherLineType,
+        description: row.description,
+        amount_value:
+          row.amount_value != null ? Number(row.amount_value) : null,
+        percent_value:
+          row.percent_value != null ? Number(row.percent_value) : null,
         amount: Number(row.amount),
         created_at: row.created_at,
         updated_at: row.updated_at,
@@ -1140,6 +1198,298 @@ export async function removeSqftEntry(
 
   if (deleteError) {
     console.error("removeSqftEntry error:", deleteError)
+    return { success: false, error: deleteError.message }
+  }
+
+  revalidatePath(`/dashboard/owner/estimation/${estimateId}`)
+
+  return { success: true }
+}
+
+/*
+|--------------------------------------------------------------------------
+| ADD OTHER LINE (fixed amount or % of contract value)
+|--------------------------------------------------------------------------
+*/
+
+export async function addOtherEntry(
+  estimateId: string,
+  input: CreateOtherEntryInput
+): Promise<{
+  success: boolean
+  entryId?: string
+  error?: string
+}> {
+  const { supabase, user, organizationId, isOwner, error } =
+    await getOrgContext()
+
+  if (!user || !organizationId || error) {
+    return { success: false, error: error ?? "Not authenticated." }
+  }
+
+  if (!isOwner) {
+    return { success: false, error: "Only the org owner can edit estimates." }
+  }
+
+  if (!estimateId) {
+    return { success: false, error: "Estimate is required." }
+  }
+
+  const description = (input.description ?? "New Line").trim()
+  if (!description) {
+    return { success: false, error: "Description cannot be empty." }
+  }
+
+  let amountValue: number | null = null
+  let percentValue: number | null = null
+
+  if (input.line_type === "fixed_amount") {
+    amountValue = input.amount_value !== undefined ? Number(input.amount_value) : null
+    if (amountValue === null || !Number.isFinite(amountValue) || amountValue < 0) {
+      return {
+        success: false,
+        error: "Fixed amount must be a valid non-negative number.",
+      }
+    }
+  } else {
+    percentValue = input.percent_value !== undefined ? Number(input.percent_value) : null
+    if (percentValue === null || !Number.isFinite(percentValue) || percentValue < 0) {
+      return {
+        success: false,
+        error: "Percentage must be a valid non-negative number.",
+      }
+    }
+  }
+
+  const {
+    data: maxRow,
+    error: maxError,
+  } = await supabase
+    .from("estimate_other_entries")
+    .select("item_number")
+    .eq("estimate_id", estimateId)
+    .order("item_number", { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  let hasItemNumber = true
+  let nextItemNumber = 1
+
+  if (maxError) {
+    if (!String(maxError.message).includes("item_number")) {
+      return { success: false, error: maxError.message }
+    }
+    hasItemNumber = false
+  } else if (maxRow?.item_number !== undefined) {
+    nextItemNumber = Number(maxRow.item_number) + 1
+  }
+
+  if (!hasItemNumber) {
+    const { count, error: countError } = await supabase
+      .from("estimate_other_entries")
+      .select("id", { count: "exact", head: true })
+      .eq("estimate_id", estimateId)
+
+    if (countError) {
+      return { success: false, error: countError.message }
+    }
+
+    nextItemNumber = Number(count ?? 0) + 1
+  }
+
+  const { data, error: insertError } = await supabase
+    .from("estimate_other_entries")
+    .insert({
+      estimate_id: estimateId,
+      item_number: nextItemNumber,
+      line_type: input.line_type,
+      description,
+      amount_value: amountValue,
+      percent_value: percentValue,
+      amount: input.line_type === "fixed_amount" ? amountValue : 0,
+    })
+    .select("id")
+    .single()
+
+  if (insertError) {
+    console.error("addOtherEntry error:", insertError)
+
+    if (String(insertError.message).includes("estimate is locked")) {
+      return { success: false, error: "This estimate is locked." }
+    }
+
+    return { success: false, error: insertError.message }
+  }
+
+  revalidatePath(`/dashboard/owner/estimation/${estimateId}`)
+
+  return { success: true, entryId: data.id }
+}
+
+/*
+|--------------------------------------------------------------------------
+| UPDATE OTHER LINE
+|--------------------------------------------------------------------------
+*/
+
+export async function updateOtherEntry(
+  estimateId: string,
+  entryId: string,
+  input: UpdateOtherEntryInput
+): Promise<{ success: boolean; error?: string }> {
+  const { supabase, user, organizationId, isOwner, error } =
+    await getOrgContext()
+
+  if (!user || !organizationId || error) {
+    return { success: false, error: error ?? "Not authenticated." }
+  }
+
+  if (!isOwner) {
+    return { success: false, error: "Only the org owner can edit estimates." }
+  }
+
+  if (!estimateId || !entryId) {
+    return { success: false, error: "Line is required." }
+  }
+
+  const {
+    data: row,
+    error: rowError,
+  } = await supabase
+    .from("estimate_other_entries")
+    .select("line_type")
+    .eq("id", entryId)
+    .eq("estimate_id", estimateId)
+    .maybeSingle()
+
+  if (rowError) {
+    return { success: false, error: rowError.message }
+  }
+
+  if (!row) {
+    return { success: false, error: "Line not found." }
+  }
+
+  const patch: Record<string, string | number> = {}
+
+  if (input.description !== undefined) {
+    const description = input.description.trim()
+    if (!description) {
+      return { success: false, error: "Description cannot be empty." }
+    }
+    patch.description = description
+  }
+
+  if (input.amount_value !== undefined) {
+    if (row.line_type !== "fixed_amount") {
+      return {
+        success: false,
+        error: "Only fixed amount lines accept an amount.",
+      }
+    }
+    const value = Number(input.amount_value)
+    if (!Number.isFinite(value) || value < 0) {
+      return {
+        success: false,
+        error: "Fixed amount must be a valid non-negative number.",
+      }
+    }
+    patch.amount_value = value
+  }
+
+  if (input.percent_value !== undefined) {
+    if (row.line_type !== "percent_contract") {
+      return {
+        success: false,
+        error: "Only % of contract lines accept a percentage.",
+      }
+    }
+    const value = Number(input.percent_value)
+    if (!Number.isFinite(value) || value < 0) {
+      return {
+        success: false,
+        error: "Percentage must be a valid non-negative number.",
+      }
+    }
+    patch.percent_value = value
+  }
+
+  if (Object.keys(patch).length === 0) {
+    return { success: false, error: "Nothing to update." }
+  }
+
+  const { error: updateError } = await supabase
+    .from("estimate_other_entries")
+    .update(patch)
+    .eq("id", entryId)
+    .eq("estimate_id", estimateId)
+
+  if (updateError) {
+    console.error("updateOtherEntry error:", updateError)
+
+    if (String(updateError.message).includes("estimate is locked")) {
+      return { success: false, error: "This estimate is locked." }
+    }
+
+    return { success: false, error: updateError.message }
+  }
+
+  revalidatePath(`/dashboard/owner/estimation/${estimateId}`)
+
+  return { success: true }
+}
+
+/*
+|--------------------------------------------------------------------------
+| REMOVE OTHER LINE
+|--------------------------------------------------------------------------
+*/
+
+export async function removeOtherEntry(
+  estimateId: string,
+  entryId: string
+): Promise<{ success: boolean; error?: string }> {
+  const { supabase, user, organizationId, isOwner, error } =
+    await getOrgContext()
+
+  if (!user || !organizationId || error) {
+    return { success: false, error: error ?? "Not authenticated." }
+  }
+
+  if (!isOwner) {
+    return { success: false, error: "Only the org owner can edit estimates." }
+  }
+
+  const {
+    data: estimate,
+    error: estimateError,
+  } = await supabase
+    .from("estimates")
+    .select("status")
+    .eq("id", estimateId)
+    .eq("organization_id", organizationId)
+    .maybeSingle()
+
+  if (estimateError) {
+    return { success: false, error: estimateError.message }
+  }
+
+  if (!estimate) {
+    return { success: false, error: "Estimate not found." }
+  }
+
+  if (estimate.status === "confirmed" || estimate.status === "converted") {
+    return { success: false, error: "This estimate is locked." }
+  }
+
+  const { error: deleteError } = await supabase
+    .from("estimate_other_entries")
+    .delete()
+    .eq("id", entryId)
+    .eq("estimate_id", estimateId)
+
+  if (deleteError) {
+    console.error("removeOtherEntry error:", deleteError)
     return { success: false, error: deleteError.message }
   }
 

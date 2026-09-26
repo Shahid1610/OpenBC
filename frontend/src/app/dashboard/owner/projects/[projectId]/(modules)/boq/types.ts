@@ -84,6 +84,18 @@ export interface BoqItemProgressConfig {
   equipment_enabled: boolean;
 }
 
+/* BOM component (20261002000000): an inventory material a work item consumes,
+   with a required/planned quantity driving per-component tracker progress. */
+export interface BoqItemMaterial {
+  id: string;
+  boq_item_id: string;
+  material_id: string;
+  required_quantity: number;
+  material_name: string | null;
+  unit_of_measure: string | null;
+  item_code: string | null;
+}
+
 export interface BoqLabourLog {
   id: string;
   boq_item_id: string;
@@ -167,6 +179,7 @@ export interface BoqDashboardData {
   labourLogs: Record<string, BoqLabourLog[]>;
   equipmentLogs: Record<string, BoqEquipmentLog[]>;
   equipmentPlan: Record<string, BoqEquipmentPlan[]>;
+  itemMaterials: Record<string, BoqItemMaterial[]>;
   materialIssues: Record<string, BoqMaterialIssue[]>;
   milestoneProgress: Record<string, number>;
   milestoneStatuses: Record<string, string>;

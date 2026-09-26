@@ -21,6 +21,7 @@ import type {
   BoqMaterialCapture,
   BoqCaptureCandidate,
   BoqCaptureApplication,
+  BoqItemMaterial,
 } from "./types";
 import type { Material, Vendor } from "../procurement/types";
 
@@ -648,6 +649,46 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     }
   }
 
+  /* 9c. Material components / BOM (20261002000000) — the per-material required
+   *     quantities attached to work items. Fails soft pre-migration. */
+  const itemMaterialsMap: Record<string, BoqItemMaterial[]> = {};
+  try {
+    if (idList.length > 0) {
+      const { data: itemMatData } = await supabase
+        .from("boq_item_materials")
+        .select(
+          `id, boq_item_id, material_id, required_quantity,
+           material:materials(name, unit_of_measure, item_code)`
+        )
+        .in("boq_item_id", idList);
+      for (const r of ((itemMatData ?? []) as Array<{
+        id: string;
+        boq_item_id: string;
+        material_id: string;
+        required_quantity: number | string;
+        material:
+          | { name: string; unit_of_measure: string; item_code: string }
+          | { name: string; unit_of_measure: string; item_code: string }[]
+          | null;
+      }>)) {
+        const mat = normalizeJoin(r.material);
+        const arr = itemMaterialsMap[r.boq_item_id] ?? [];
+        arr.push({
+          id: r.id,
+          boq_item_id: r.boq_item_id,
+          material_id: r.material_id,
+          required_quantity: Number(r.required_quantity ?? 0),
+          material_name: mat?.name ?? null,
+          unit_of_measure: mat?.unit_of_measure ?? null,
+          item_code: mat?.item_code ?? null,
+        });
+        itemMaterialsMap[r.boq_item_id] = arr;
+      }
+    }
+  } catch {
+    /* itemMaterialsMap stays empty */
+  }
+
   /* 9b. Material issues linked to work items (inventory_transactions.boq_item_id
    *     set by the trackers migration). Read-only ledger rows — the contract is
    *     that consumed stock is only ever returned via a 'returned' movement, so
@@ -714,6 +755,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     labourLogs: labourLogsMap,
     equipmentLogs: equipmentLogsMap,
     equipmentPlan: equipmentPlanMap,
+    itemMaterials: itemMaterialsMap,
     materialIssues: materialIssuesMap,
     milestoneProgress,
     milestoneStatuses,
@@ -749,6 +791,12 @@ export async function createBoqItem(
       material_id: string;
       planned_quantity: number;
     } | null;
+    /* BOM components (20261002000000) — materials this item consumes, each
+       with a required/planned quantity driving per-material progress. */
+    itemMaterials?: {
+      material_id: string;
+      required_quantity: number;
+    }[] | null;
   }
 ): Promise<{ success: boolean; error?: string; item?: BoqItem }> {
   try {
@@ -945,6 +993,16 @@ export async function createBoqItem(
       }
     }
 
+    /* BOM components — transactional with the item; a failed save removes the
+       work item (and its seeded config row, cascaded) so nothing half-lands. */
+    if (input.itemMaterials && input.itemMaterials.length > 0) {
+      const saved = await saveItemMaterials(supabase, workItemId, input.itemMaterials);
+      if (!saved.success) {
+        await supabase.from("boq_items").delete().eq("id", workItemId);
+        return { success: false, error: saved.error };
+      }
+    }
+
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
     return { success: true, item: { id: workItemId } as BoqItem };
   } catch (err: unknown) {
@@ -969,6 +1027,12 @@ export async function updateBoqItem(
     item_type?: BoqItemType;
     kind?: BoqItemKind;
     material_id?: string | null;
+    /* BOM components (20261002000000) — undefined leaves them untouched;
+       [] clears the item's component list. */
+    itemMaterials?: {
+      material_id: string;
+      required_quantity: number;
+    }[] | null;
   }
 ): Promise<{ success: boolean; error?: string }> {
   try {
@@ -1004,6 +1068,18 @@ export async function updateBoqItem(
     if (updateError) {
       console.error("Error updating BOQ item:", updateError);
       return { success: false, error: updateError.message };
+    }
+
+    /* BOM components — apply after the item update; [] clears the list. */
+    if (input.itemMaterials !== undefined) {
+      const saved = await saveItemMaterials(
+        supabase,
+        boqItemId,
+        input.itemMaterials ?? []
+      );
+      if (!saved.success) {
+        return { success: false, error: saved.error };
+      }
     }
 
     revalidatePath(`/dashboard/owner/projects/${projectId}/boq`);
@@ -1953,6 +2029,47 @@ async function saveEquipmentPlan(
   return { success: true };
 }
 
+/* Save a work item's material components (BOM). Replace-set semantics, same
+   pattern as saveEquipmentPlan: drop the item's rows, then insert the new set.
+   A null/empty set clears all components. Rows with a blank material or a
+   non-positive quantity are dropped (validated upstream). */
+async function saveItemMaterials(
+  supabase: ClientLike,
+  boqItemId: string,
+  rows: { material_id: string; required_quantity: number }[] | null
+): Promise<{ success: boolean; error?: string }> {
+  const { error: delError } = await supabase
+    .from("boq_item_materials")
+    .delete()
+    .eq("boq_item_id", boqItemId);
+
+  if (delError) {
+    return { success: false, error: delError.message };
+  }
+
+  const clean = (rows ?? []).filter(
+    (r) => r.material_id && r.required_quantity > 0
+  );
+
+  if (clean.length > 0) {
+    const { error: insError } = await supabase
+      .from("boq_item_materials")
+      .insert(
+        clean.map((r) => ({
+          boq_item_id: boqItemId,
+          material_id: r.material_id,
+          required_quantity: r.required_quantity,
+        }))
+      );
+
+    if (insError) {
+      return { success: false, error: insError.message };
+    }
+  }
+
+  return { success: true };
+}
+
 export async function updateProgressConfig(
   projectId: string,
   boqItemId: string,
@@ -1973,16 +2090,21 @@ export async function updateProgressConfig(
       return { success: false, error: normalized.error };
     }
 
-    /* Config columns only — the equipment planner list lives in its own table. */
+    /* Config columns only — the equipment planner list lives in its own table.
+       Upsert (PK = boq_item_id) so a first-time save also creates the row for
+       items that predate the tracker tables and have no config yet. */
     const { error } = await supabase
       .from("boq_item_progress_config")
-      .update({
-        material_enabled: normalized.config.material_enabled,
-        labour_enabled: normalized.config.labour_enabled,
-        labour_planned_target: normalized.config.labour_planned_target,
-        equipment_enabled: normalized.config.equipment_enabled,
-      })
-      .eq("boq_item_id", boqItemId);
+      .upsert(
+        {
+          boq_item_id: boqItemId,
+          material_enabled: normalized.config.material_enabled,
+          labour_enabled: normalized.config.labour_enabled,
+          labour_planned_target: normalized.config.labour_planned_target,
+          equipment_enabled: normalized.config.equipment_enabled,
+        },
+        { onConflict: "boq_item_id" }
+      );
 
     if (error) {
       return { success: false, error: error.message };

@@ -243,11 +243,89 @@ export default function EstimatePdfActions({
       ).lastAutoTable?.finalY ?? sqftTableStart
     }
 
+    const otherEntries = estimate.other_entries.filter(
+      (row) => Number(row.amount) > 0
+    )
+
+    if (otherEntries.length > 0) {
+      const otherRows = otherEntries.map((row) => [
+        String(row.item_number),
+        row.description,
+        row.line_type === "percent_contract"
+          ? `${formatCurrency(row.percent_value ?? 0)}% of contract`
+          : "Fixed amount",
+        `INR ${formatCurrency(row.amount)}`,
+      ])
+
+      let otherTableStart = finalY + 14
+
+      if (otherTableStart > 250) {
+        doc.addPage()
+        otherTableStart = 25
+      }
+
+      autoTable(doc, {
+        startY: otherTableStart,
+
+        head: [["#", "Description", "Line", "Amount"]],
+
+        body: otherRows,
+
+        theme: "grid",
+
+        styles: {
+          font: "helvetica",
+          fontSize: 9,
+          cellPadding: 2.5,
+          valign: "middle",
+        },
+
+        headStyles: {
+          fontStyle: "bold",
+        },
+
+        columnStyles: {
+          0: {
+            halign: "center",
+            cellWidth: 12,
+          },
+
+          2: {
+            halign: "right",
+            cellWidth: 42,
+          },
+
+          3: {
+            halign: "right",
+            cellWidth: 46,
+          },
+        },
+
+        margin: {
+          left: 15,
+          right: 15,
+        },
+      })
+
+      finalY = (
+        doc as jsPDF & {
+          lastAutoTable?: {
+            finalY: number
+          }
+        }
+      ).lastAutoTable?.finalY ?? otherTableStart
+    }
+
     const grandTotal =
       estimate.categories.reduce(
         (sum, row) => sum + Number(row.lump_sum),
         0
-      ) + estimate.sqft_entries.reduce(
+      ) +
+      estimate.sqft_entries.reduce(
+        (sum, row) => sum + Number(row.amount),
+        0
+      ) +
+      estimate.other_entries.reduce(
         (sum, row) => sum + Number(row.amount),
         0
       )

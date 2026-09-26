@@ -5,6 +5,7 @@ import { IconLoader2, IconTrash, IconGauge, IconPlus, IconCheck, IconX } from "@
 import type {
   BoqItem,
   BoqItemProgressConfig,
+  BoqItemMaterial,
   BoqLabourLog,
   BoqEquipmentLog,
   BoqEquipmentPlan,
@@ -28,6 +29,7 @@ interface ProgressTrackerPanelProps {
   labourLogs: BoqLabourLog[];
   equipmentLogs: BoqEquipmentLog[];
   equipmentPlan: BoqEquipmentPlan[];
+  components: BoqItemMaterial[];
   milestoneProgress: number | null;
   milestoneStatus: string | null;
   stockMaterials: Record<string, number>;
@@ -60,6 +62,7 @@ export function ProgressTrackerPanel({
   labourLogs,
   equipmentLogs,
   equipmentPlan,
+  components,
   milestoneProgress,
   milestoneStatus,
   stockMaterials,
@@ -71,10 +74,35 @@ export function ProgressTrackerPanel({
 }: ProgressTrackerPanelProps) {
   const cfg = config;
 
+  /* Material progress: with BOM components (20261002000000) it's the summed
+     logged-vs-required across the item's component materials; otherwise the
+     legacy measured-vs-agreed figure. */
+  const componentIssued = new Map<string, number>();
+  for (const iss of materialIssues ?? []) {
+    if (!iss.material_id) continue;
+    componentIssued.set(
+      iss.material_id,
+      (componentIssued.get(iss.material_id) ?? 0) + Number(iss.quantity || 0)
+    );
+  }
+  const componentRequiredTotal = (components ?? []).reduce(
+    (s, c) => s + Number(c.required_quantity || 0),
+    0
+  );
+  const componentLoggedTotal = (components ?? []).reduce(
+    (s, c) => s + (componentIssued.get(c.material_id) ?? 0),
+    0
+  );
+  const hasComponents = (components ?? []).length > 0;
+
   const materialPct = cfg?.material_enabled
-    ? item.agreed_quantity > 0
-      ? (measured / item.agreed_quantity) * 100
-      : 0
+    ? hasComponents
+      ? componentRequiredTotal > 0
+        ? (componentLoggedTotal / componentRequiredTotal) * 100
+        : 0
+      : item.agreed_quantity > 0
+        ? (measured / item.agreed_quantity) * 100
+        : 0
     : 0;
 
   const labourLogged = (labourLogs ?? []).reduce(
@@ -142,16 +170,16 @@ export function ProgressTrackerPanel({
 
       {disabled && (
         <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs text-muted-foreground dark:border-zinc-700 dark:bg-zinc-900">
-          Trackers are not configured for this item yet (the progress-trackers
-          migration may not have been applied).
+          Trackers are not configured for this item yet — project owners can
+          enable them in the configuration panel.
         </p>
       )}
 
-      {isOwner && cfg && (
+      {isOwner && (cfg || item.kind === "work") && (
         <ConfigEditor
           projectId={projectId}
           item={item}
-          config={cfg}
+          config={cfg ?? null}
           equipmentPlan={equipmentPlanList}
           onSaved={onChanged}
         />
@@ -163,6 +191,7 @@ export function ProgressTrackerPanel({
           item={item}
           measured={measured}
           config={cfg}
+          components={components}
           stockMaterials={stockMaterials}
           inventoryMaterials={inventoryMaterials}
           issues={materialIssues}
@@ -211,16 +240,16 @@ function ConfigEditor({
 }: {
   projectId: string;
   item: BoqItem;
-  config: BoqItemProgressConfig;
+  config: BoqItemProgressConfig | null;
   equipmentPlan: BoqEquipmentPlan[];
   onSaved: () => void;
 }) {
-  const [materialEnabled, setMaterialEnabled] = useState(config.material_enabled);
-  const [labourEnabled, setLabourEnabled] = useState(config.labour_enabled);
+  const [materialEnabled, setMaterialEnabled] = useState(config?.material_enabled ?? true);
+  const [labourEnabled, setLabourEnabled] = useState(config?.labour_enabled ?? false);
   const [labourTarget, setLabourTarget] = useState(
-    config.labour_planned_target != null ? String(config.labour_planned_target) : ""
+    config?.labour_planned_target != null ? String(config.labour_planned_target) : ""
   );
-  const [equipmentEnabled, setEquipmentEnabled] = useState(config.equipment_enabled);
+  const [equipmentEnabled, setEquipmentEnabled] = useState(config?.equipment_enabled ?? false);
   const [equipmentPlanRows, setEquipmentPlanRows] = useState<
     { name: string; usage: string }[]
   >(() => {
@@ -230,7 +259,7 @@ function ConfigEditor({
     }));
     return seeded.length > 0
       ? seeded
-      : config.equipment_enabled
+      : config?.equipment_enabled
         ? [{ name: "", usage: "" }]
         : [];
   });
@@ -425,6 +454,7 @@ function MaterialTrackerCard({
   item,
   measured,
   config,
+  components,
   stockMaterials,
   inventoryMaterials,
   issues,
@@ -434,15 +464,17 @@ function MaterialTrackerCard({
   item: BoqItem;
   measured: number;
   config?: BoqItemProgressConfig;
+  components?: BoqItemMaterial[];
   stockMaterials: Record<string, number>;
   inventoryMaterials: BoqMaterial[];
   issues: BoqMaterialIssue[];
   onChanged: () => void;
 }) {
   const enabled = config?.material_enabled ?? true;
+  const comps = components ?? [];
 
   const [materialId, setMaterialId] = useState(
-    inventoryMaterials[0]?.id ?? ""
+    comps[0]?.material_id ?? inventoryMaterials[0]?.id ?? ""
   );
   const [quantity, setQuantity] = useState("");
   const [note, setNote] = useState("");
@@ -450,15 +482,50 @@ function MaterialTrackerCard({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  /* Linked material line (20260928000000): the Material tracker reads the
-     line's own logged-vs-planned numbers, and logging is locked to the line's
-     material so every issue feeds the same material line. */
+  /* Per-material issued totals ('issued' inventory movements against this
+     BOQ item, i.e. the ledger rows material usage logging creates). */
+  const loggedByMaterial = new Map<string, number>();
+  for (const iss of issues ?? []) {
+    if (!iss.material_id) continue;
+    loggedByMaterial.set(
+      iss.material_id,
+      (loggedByMaterial.get(iss.material_id) ?? 0) + Number(iss.quantity || 0)
+    );
+  }
+
+  /* BOM mode (20261002000000): each component material carries a required
+     quantity. Progress = summed logged ÷ total required across components;
+     logging is locked to those component materials. Legacy: the single linked
+     material line, or the free-choice stock dropdown. */
+  const hasComponents = comps.length > 0;
   const linked = item.linked_material_item ?? null;
-  const effectiveMaterialId = linked
-    ? linked.material_id
-    : materialId || inventoryMaterials[0]?.id || "";
-  const materialMeasured = linked ? linked.measured_quantity : measured;
-  const materialAgreed = linked ? linked.agreed_quantity : item.agreed_quantity;
+  const componentRequiredTotal = comps.reduce(
+    (s, c) => s + Number(c.required_quantity || 0),
+    0
+  );
+  const componentLoggedTotal = comps.reduce(
+    (s, c) => s + (loggedByMaterial.get(c.material_id) ?? 0),
+    0
+  );
+  const effectiveMaterialId = hasComponents
+    ? materialId || comps[0]?.material_id || ""
+    : linked
+      ? linked.material_id
+      : materialId || inventoryMaterials[0]?.id || "";
+  const selectedComponent = effectiveMaterialId
+    ? comps.find((c) => c.material_id === effectiveMaterialId) ?? null
+    : null;
+
+  const materialMeasured = hasComponents
+    ? componentLoggedTotal
+    : linked
+      ? linked.measured_quantity
+      : measured;
+  const materialAgreed = hasComponents
+    ? componentRequiredTotal
+    : linked
+      ? linked.agreed_quantity
+      : item.agreed_quantity;
   const pct = materialAgreed > 0 ? (materialMeasured / materialAgreed) * 100 : 0;
   const remaining = Math.max(0, materialAgreed - materialMeasured);
 
@@ -470,6 +537,8 @@ function MaterialTrackerCard({
   const qty = parseFloat(quantity);
   const validQty = !isNaN(qty) && qty > 0;
   const beyondStock = selectedStock != null && validQty && qty > selectedStock;
+  const qtyUnit =
+    selectedComponent?.unit_of_measure ?? linked?.unit ?? item.unit ?? "unit";
 
   async function handleSubmit() {
     if (!validQty || !effectiveMaterialId || beyondStock) return;
@@ -499,14 +568,63 @@ function MaterialTrackerCard({
       enabled={enabled}
       pct={pct}
       requirement={
-        linked
-          ? `${num(materialMeasured)} of ${num(materialAgreed)} ${linked.unit || "units"} logged of planned material`
-          : `${num(remaining)} of ${num(item.agreed_quantity)} ${item.unit || "units"} remaining`
+        hasComponents
+          ? `${num(materialMeasured)} of ${num(materialAgreed)} units logged across ${comps.length} materials`
+          : linked
+            ? `${num(materialMeasured)} of ${num(materialAgreed)} ${linked.unit || "units"} logged of planned material`
+            : `${num(remaining)} of ${num(item.agreed_quantity)} ${item.unit || "units"} remaining`
       }
     >
       {enabled && (
         <>
-          {linked ? (
+          {hasComponents ? (
+            <div className="space-y-2">
+              <div className="rounded-lg border border-dashed border-slate-300 px-2 py-1.5 text-xs dark:border-zinc-700">
+                <p className="mb-1 font-medium">Required materials</p>
+                <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  {comps.map((c) => {
+                    const logged = loggedByMaterial.get(c.material_id) ?? 0;
+                    const req = Number(c.required_quantity || 0);
+                    const cpct = req > 0 ? Math.min((logged / req) * 100, 100) : 0;
+                    return (
+                      <li key={c.id} className="py-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium">
+                            {c.material_name ?? "Material"}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-muted-foreground">
+                            {num(logged)} of {num(req)} {c.unit_of_measure ?? ""}
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1 overflow-hidden rounded-full bg-slate-100 dark:bg-zinc-800">
+                          <div
+                            className="h-full rounded-full bg-blue-500"
+                            style={{ width: `${cpct}%` }}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+              <label className="block">
+                <span className="mb-1 block text-[11px] uppercase tracking-wide text-muted-foreground">
+                  Log against material
+                </span>
+                <select
+                  value={effectiveMaterialId ?? ""}
+                  onChange={(e) => setMaterialId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs outline-none transition focus:border-blue-400 dark:border-zinc-700 dark:bg-zinc-900"
+                >
+                  {comps.map((c) => (
+                    <option key={c.material_id} value={c.material_id}>
+                      {c.material_name ?? "Material"} — {num(stockMaterials[c.material_id] ?? 0)} {c.unit_of_measure ?? ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : linked ? (
             <div className="rounded-lg border border-dashed border-slate-300 px-2 py-1.5 text-xs dark:border-zinc-700">
               <p className="font-medium">
                 {linked.material_name ?? "Material"}
@@ -546,7 +664,7 @@ function MaterialTrackerCard({
 
           <label className="block">
             <span className="mb-1 block text-[11px] uppercase tracking-wide text-muted-foreground">
-              Quantity ({linked ? linked.unit : "unit"})
+              Quantity ({qtyUnit})
             </span>
             <input
               type="number"

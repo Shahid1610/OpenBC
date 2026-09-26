@@ -17,14 +17,19 @@ import {
 
 import {
   addCategory,
+  addOtherEntry,
   addSqftEntry,
   changeEstimateStatus,
   removeCategory,
+  removeOtherEntry,
   removeSqftEntry,
   updateCategory,
+  updateOtherEntry,
   updateSqftEntry,
   type EstimateCategoryRow,
   type EstimateDetail,
+  type EstimateOtherEntry,
+  type EstimateOtherLineType,
   type EstimateSqftEntry,
 } from "../actions"
 import {
@@ -70,6 +75,36 @@ export default function EstimateDetail({ estimate }: Props) {
   const [sqftRows, setSqftRows] = useState<EstimateSqftEntry[]>(
     estimate.sqft_entries
   )
+  const [otherRows, setOtherRows] = useState<EstimateOtherEntry[]>(
+    estimate.other_entries
+  )
+  /* Local drafts for the two fixed Other Amounts lines — nothing is persisted
+     until the Apply button (or a blur elsewhere) commits them. */
+  const [otherDrafts, setOtherDrafts] = useState<
+    Record<EstimateOtherLineType, OtherDraft>
+  >(() => {
+    const draft = (
+      type: EstimateOtherLineType,
+      fallback: string
+    ): OtherDraft => {
+      const row = estimate.other_entries.find((r) => r.line_type === type)
+      return {
+        description: row?.description ?? fallback,
+        value: row
+          ? String(
+              type === "fixed_amount"
+                ? row.amount_value ?? ""
+                : row.percent_value ?? ""
+            )
+          : "",
+      }
+    }
+    return {
+      fixed_amount: draft("fixed_amount", "Fixed Amount"),
+      percent_contract: draft("percent_contract", "% of Contract Value"),
+    }
+  })
+  const [justApplied, setJustApplied] = useState(false)
   const [status, setStatus] = useState(estimate.status)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ type: string; message: string } | null>(
@@ -90,7 +125,39 @@ export default function EstimateDetail({ estimate }: Props) {
     (sum, row) => sum + Number(row.amount),
     0
   )
-  const total = categoryTotal + sqftTotal
+  const otherTotal = otherRows.reduce(
+    (sum, row) => sum + Number(row.amount),
+    0
+  )
+  // Contract value basis for % lines: categories + sq-ft + fixed lines only.
+  const otherBase =
+    categoryTotal +
+    sqftTotal +
+    otherRows.reduce(
+      (sum, row) =>
+        row.line_type === "fixed_amount" ? sum + Number(row.amount_value || 0) : sum,
+      0
+    )
+  const total = categoryTotal + sqftTotal + otherTotal
+
+  /* The section is a fixed two-row layout — one fixed line and one % line.
+     At most one of each can exist per estimate (DB-enforced too). */
+  const fixedOtherRow =
+    otherRows.find((row) => row.line_type === "fixed_amount") ?? null
+  const percentOtherRow =
+    otherRows.find((row) => row.line_type === "percent_contract") ?? null
+
+  /* The Apply button is enabled whenever either line holds a value — typed
+   fresh or carried over from a committed row — or a committed line has been
+   cleared (a pending removal). Re-applying unchanged values is a no-op. */
+  const otherDirty = (
+    ["fixed_amount", "percent_contract"] as EstimateOtherLineType[]
+  ).some((slotType) => {
+    if (otherDrafts[slotType].value.trim() !== "") return true
+    return (
+      otherRows.find((row) => row.line_type === slotType) !== undefined
+    )
+  })
 
   const statusIndex =
     status === "draft" ? 0 : status === "shared" ? 1 : status === "confirmed" ? 2 : 3
@@ -318,6 +385,139 @@ export default function EstimateDetail({ estimate }: Props) {
     setDeleteTarget(null)
   }
 
+  function updateOtherDraft(
+    slotType: EstimateOtherLineType,
+    patch: Partial<OtherDraft>
+  ) {
+    setJustApplied(false)
+    setOtherDrafts((prev) => ({
+      ...prev,
+      [slotType]: { ...prev[slotType], ...patch },
+    }))
+  }
+
+  /* Commits both drafted lines to the estimate — values create/update their
+     line, blank lines remove it. Subtotal + Grand Total follow the committed
+     rows. */
+  async function applyOtherRows(): Promise<boolean> {
+    setBusy(true)
+    setNotice(null)
+
+    const slots: EstimateOtherLineType[] = ["fixed_amount", "percent_contract"]
+    const nextRows = [...otherRows]
+
+    for (const slotType of slots) {
+      const draft = otherDrafts[slotType]
+      const existing =
+        nextRows.find((row) => row.line_type === slotType) ?? null
+      const num = Number(draft.value)
+      const hasValue = Number.isFinite(num) && num > 0
+      const description =
+        draft.description.trim() ||
+        (slotType === "fixed_amount" ? "Fixed Amount" : "% of Contract Value")
+
+      // Blank / cleared line → remove its row if one exists.
+      if (!hasValue) {
+        if (existing) {
+          const result = await removeOtherEntry(estimate.id, existing.id)
+          if (!result.success) {
+            setBusy(false)
+            setNotice({
+              type: "error",
+              message: result.error ?? "Unable to remove line.",
+            })
+            return false
+          }
+          nextRows.splice(nextRows.indexOf(existing), 1)
+        }
+        continue
+      }
+
+      // Create the row when it doesn't exist yet.
+      if (!existing) {
+        const result = await addOtherEntry(estimate.id, {
+          line_type: slotType,
+          description,
+          amount_value: slotType === "fixed_amount" ? num : undefined,
+          percent_value: slotType === "percent_contract" ? num : undefined,
+        })
+        if (!result.success || !result.entryId) {
+          setBusy(false)
+          setNotice({
+            type: "error",
+            message: result.error ?? "Unable to save line.",
+          })
+          return false
+        }
+        nextRows.push({
+          id: result.entryId,
+          estimate_id: estimate.id,
+          item_number: slotType === "fixed_amount" ? 1 : 2,
+          line_type: slotType,
+          description,
+          amount_value: slotType === "fixed_amount" ? num : null,
+          percent_value: slotType === "percent_contract" ? num : null,
+          amount:
+            slotType === "fixed_amount"
+              ? num
+              : Number(((num / 100) * otherBase).toFixed(2)),
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        continue
+      }
+
+      // Update the existing row only when something changed.
+      const stored =
+        slotType === "fixed_amount"
+          ? Number(existing.amount_value ?? 0)
+          : Number(existing.percent_value ?? 0)
+      const descriptionChanged = description !== existing.description
+      if (num === stored && !descriptionChanged) continue
+
+      const result = await updateOtherEntry(
+        estimate.id,
+        existing.id,
+        slotType === "fixed_amount"
+          ? { description, amount_value: num }
+          : { description, percent_value: num }
+      )
+      if (!result.success) {
+        setBusy(false)
+        setNotice({
+          type: "error",
+          message: result.error ?? "Unable to update line.",
+        })
+        return false
+      }
+
+      const index = nextRows.findIndex((row) => row.id === existing.id)
+      nextRows[index] = {
+        ...nextRows[index],
+        description,
+        amount_value:
+          slotType === "fixed_amount"
+            ? num
+            : nextRows[index].amount_value,
+        percent_value:
+          slotType === "percent_contract"
+            ? num
+            : nextRows[index].percent_value,
+        amount:
+          slotType === "fixed_amount"
+            ? num
+            : Number(((num / 100) * otherBase).toFixed(2)),
+      }
+    }
+
+    setOtherRows(nextRows)
+    setBusy(false)
+    setJustApplied(true)
+    router.refresh()
+
+    return true
+  }
+
   const showPdfBox = status === "shared" || status === "confirmed" || status === "converted"
 
   return (
@@ -429,6 +629,7 @@ export default function EstimateDetail({ estimate }: Props) {
               <li className="inline-flex items-center gap-1.5">
                 <IconStack2 className="h-4 w-4 shrink-0" />
                 {categories.length} categories · {sqftRows.length} sq-ft
+                · {otherRows.length} other lines
               </li>
             </ul>
           </div>
@@ -714,6 +915,110 @@ export default function EstimateDetail({ estimate }: Props) {
         )}
       </section>
 
+      {/* OTHER AMOUNTS — one fixed amount + one % of contract value */}
+
+      <section className="rounded-xl border border-gray-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="border-b border-gray-200 px-5 py-4 dark:border-zinc-800">
+          <h3 className="font-semibold text-gray-950 dark:text-zinc-100">
+            Other Amounts
+          </h3>
+
+          <p className="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+            Two lines — one fixed amount and one percentage markup on the
+            contract. The contract basis is the combined total of the
+            categories, sq-ft lines and the fixed amount above — the % line
+            applies to that same basis (the two are never compounded). Edit a
+            line then press Apply to fold it into the estimate total; leaving a
+            line blank removes it. Each line becomes a BOQ budget when the
+            estimate is converted.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px]">
+            <thead>
+              <tr className="border-b border-gray-200 text-left text-xs font-medium uppercase tracking-wide text-gray-500 dark:border-zinc-800 dark:text-zinc-400">
+                <th className="w-14 px-5 py-3">#</th>
+                <th className="px-3 py-3">Description</th>
+                <th className="w-52 px-3 py-3">Value</th>
+                <th className="w-44 px-3 py-3 text-right">Amount (₹)</th>
+              </tr>
+            </thead>
+
+            <tbody className="divide-y divide-gray-100 dark:divide-zinc-800">
+              <OtherRow
+                slotType="fixed_amount"
+                row={fixedOtherRow}
+                base={otherBase}
+                locked={locked}
+                value={otherDrafts.fixed_amount.value}
+                description={otherDrafts.fixed_amount.description}
+                defaultDescription="Fixed Amount"
+                onValueChange={(value) =>
+                  updateOtherDraft("fixed_amount", { value })
+                }
+                onDescriptionChange={(description) =>
+                  updateOtherDraft("fixed_amount", { description })
+                }
+              />
+
+              <OtherRow
+                slotType="percent_contract"
+                row={percentOtherRow}
+                base={otherBase}
+                locked={locked}
+                value={otherDrafts.percent_contract.value}
+                description={otherDrafts.percent_contract.description}
+                defaultDescription="% of Contract Value"
+                onValueChange={(value) =>
+                  updateOtherDraft("percent_contract", { value })
+                }
+                onDescriptionChange={(description) =>
+                  updateOtherDraft("percent_contract", { description })
+                }
+              />
+            </tbody>
+
+            <tfoot>
+              <tr className="border-t-2 border-gray-200 dark:border-zinc-700">
+                <td className="px-5 py-4" />
+
+                <td className="px-3 py-4 text-sm font-bold text-gray-950 dark:text-zinc-100">
+                  Other Amounts Subtotal
+                </td>
+
+                <td className="px-3 py-4 text-xs text-gray-400 dark:text-zinc-500">
+                  Contract basis: {currency(otherBase)}
+                </td>
+
+                <td className="px-3 py-4 text-right text-sm font-bold text-gray-950 dark:text-zinc-100">
+                  {currency(otherTotal)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+
+        {!locked && (
+          <div className="flex items-center justify-end gap-3 border-t border-gray-200 px-5 py-4 dark:border-zinc-800">
+            {justApplied && (
+              <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                Applied to total
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={applyOtherRows}
+              disabled={locked || busy || !otherDirty}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-blue-500 dark:hover:bg-blue-600"
+            >
+              Apply
+            </button>
+          </div>
+        )}
+      </section>
+
       {convertOpen && (
         <ConvertModal
           estimate={estimate}
@@ -880,6 +1185,94 @@ type SqftRowProps = {
     >
   ) => Promise<boolean>
   onRemove: () => void
+}
+
+type OtherDraft = {
+  value: string
+  description: string
+}
+
+type OtherRowProps = {
+  slotType: EstimateOtherLineType
+  row: EstimateOtherEntry | null
+  base: number
+  locked: boolean
+  value: string
+  description: string
+  defaultDescription: string
+  onValueChange: (value: string) => void
+  onDescriptionChange: (description: string) => void
+}
+
+function OtherRow({
+  slotType,
+  row,
+  base,
+  locked,
+  value,
+  description,
+  defaultDescription,
+  onValueChange,
+  onDescriptionChange,
+}: OtherRowProps) {
+  const isPercent = slotType === "percent_contract"
+
+  const valueNumber = Number(value)
+  const displayedAmount = isPercent
+    ? Number.isFinite(valueNumber) && base > 0
+      ? (valueNumber / 100) * base
+      : Number(row?.amount ?? 0)
+    : Number.isFinite(valueNumber)
+      ? valueNumber
+      : Number(row?.amount_value ?? 0)
+
+  return (
+    <tr className="hover:bg-gray-50/60 dark:hover:bg-zinc-800/40">
+      <td className="px-5 py-3 text-sm text-gray-400">{isPercent ? 2 : 1}</td>
+
+      <td className="px-3 py-3">
+        <input
+          type="text"
+          value={description}
+          onChange={(event) => onDescriptionChange(event.target.value)}
+          disabled={locked}
+          placeholder={defaultDescription}
+          className={`h-8 w-full rounded-lg border bg-transparent px-2.5 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:text-zinc-100 dark:focus:ring-blue-900 ${
+            locked
+              ? "border-transparent text-gray-600 dark:text-zinc-400"
+              : "border-gray-300 dark:border-zinc-700"
+          }`}
+        />
+      </td>
+
+      <td className="px-3 py-3">
+        <div className="flex items-center gap-1.5">
+          <input
+            type="number"
+            min={0}
+            step="any"
+            value={value}
+            onChange={(event) => onValueChange(event.target.value)}
+            disabled={locked}
+            placeholder={isPercent ? "e.g. 5" : "Amount"}
+            className={`h-8 w-full rounded-lg border bg-transparent px-2.5 text-right text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 dark:text-zinc-100 dark:focus:ring-blue-900 ${
+              locked
+                ? "border-transparent text-gray-600 dark:text-zinc-400"
+                : "border-gray-300 dark:border-zinc-700"
+            }`}
+          />
+
+          <span className="w-24 shrink-0 text-right text-[11px] text-gray-400 dark:text-zinc-500">
+            {isPercent ? "% of contract" : "fixed"}
+          </span>
+        </div>
+      </td>
+
+      <td className="px-3 py-3 text-right text-sm font-semibold text-gray-900 dark:text-zinc-100">
+        {currency(displayedAmount)}
+      </td>
+    </tr>
+  )
 }
 
 function SqftRow({

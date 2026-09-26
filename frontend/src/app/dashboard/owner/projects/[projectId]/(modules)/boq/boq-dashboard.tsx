@@ -25,6 +25,7 @@ import type {
   BoqLabourLog,
   BoqEquipmentLog,
   BoqEquipmentPlan,
+  BoqItemMaterial,
   BoqMaterialIssue,
   BoqMaterial,
   BoqProjectPhase,
@@ -172,6 +173,7 @@ export function BoqDashboard({
     labourLogs,
     equipmentLogs,
     equipmentPlan,
+    itemMaterials,
     milestoneProgress,
     milestoneStatuses,
     stockMaterials,
@@ -659,6 +661,7 @@ export function BoqDashboard({
                 labourLogs={labourLogs}
                 equipmentLogs={equipmentLogs}
                 equipmentPlan={equipmentPlan}
+                itemMaterials={itemMaterials}
                 milestoneProgress={milestoneProgress}
                 milestoneStatuses={milestoneStatuses}
                 stockMaterials={stockMaterials}
@@ -806,6 +809,9 @@ export function BoqDashboard({
         item={itemDialog.item ?? null}
         units={unitList}
         linkableMaterials={inventoryMaterials}
+        initialMaterials={
+          itemDialog.item ? itemMaterials[itemDialog.item.id] ?? [] : []
+        }
         onSuccess={() => window.location.reload()}
       />
 
@@ -984,6 +990,7 @@ function SectionCard({
   labourLogs,
   equipmentLogs,
   equipmentPlan,
+  itemMaterials,
   milestoneProgress,
   milestoneStatuses,
   stockMaterials,
@@ -1012,6 +1019,7 @@ function SectionCard({
   labourLogs: Record<string, BoqLabourLog[]>;
   equipmentLogs: Record<string, BoqEquipmentLog[]>;
   equipmentPlan: Record<string, BoqEquipmentPlan[]>;
+  itemMaterials: Record<string, BoqItemMaterial[]>;
   milestoneProgress: Record<string, number>;
   milestoneStatuses: Record<string, string>;
   stockMaterials: Record<string, number>;
@@ -1394,6 +1402,7 @@ function SectionCard({
                               labourLogs={labourLogs[item.id] ?? []}
                               equipmentLogs={equipmentLogs[item.id] ?? []}
                               equipmentPlan={equipmentPlan[item.id] ?? []}
+                              components={itemMaterials[item.id] ?? []}
                               milestoneProgress={
                                 milestoneProgress[item.id] != null
                                   ? milestoneProgress[item.id]
