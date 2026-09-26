@@ -10,7 +10,6 @@ import type {
   BoqItemProgress,
   BoqItemProgressConfig,
   BoqLabourLog,
-  BoqEquipmentLog,
   BoqEquipmentPlan,
   BoqMaterialIssue,
   BoqMaterial,
@@ -115,7 +114,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
   const { data: itemsData, error: itemsError } = await supabase
     .from("boq_items")
     .select(
-      `id, project_id, section_id, item_number, description, unit,
+      `id, project_id, section_id, item_number, description, name, note, unit,
        agreed_quantity, rate, kind, item_type,
        material_id, material_item_id, phase_id,
        agreed_amount, created_at, updated_at,
@@ -294,7 +293,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     .from("boq_measurement_logs")
     .select(
       `id, boq_item_id, quantity_measured, note, logged_by, logged_at,
-       boq_item:boq_items(id, item_number, description, unit, agreed_quantity, rate, item_type),
+       boq_item:boq_items(id, item_number, name, description, unit, agreed_quantity, rate, item_type),
        profile:profiles(id, full_name, email)`
     )
     .order("logged_at", { ascending: false });
@@ -472,7 +471,7 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
         .select(
           `id, capture_id, quantity, measurement_log_id,
            inventory_transaction_id, applied_at,
-           boq_item:boq_items(id, item_number, description, unit)`
+           boq_item:boq_items(id, item_number, name, description, unit)`
         )
         .in("capture_id", captureIds);
 
@@ -491,7 +490,8 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
         const item = normalizeJoin(appRow.boq_item) as {
           id: string;
           item_number: number;
-          description: string;
+          name: string | null;
+          description: string | null;
           unit: string;
         } | null;
 
@@ -597,22 +597,6 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     const arr = labourLogsMap[l.boq_item_id] ?? [];
     arr.push(l);
     labourLogsMap[l.boq_item_id] = arr;
-  }
-
-  const equipmentLogsMap: Record<string, BoqEquipmentLog[]> = {};
-  const { data: equipmentData } = await supabase
-    .from("boq_equipment_logs")
-    .select(
-      `id, boq_item_id, machine_name, usage_quantity, log_date, note, logged_by, created_at,
-       profile:profiles(id, full_name)`
-    )
-    .order("log_date", { ascending: false });
-
-  for (const e of ((equipmentData as unknown as BoqEquipmentLog[]) ?? [])) {
-    if (!projectItemIds.has(e.boq_item_id)) continue;
-    const arr = equipmentLogsMap[e.boq_item_id] ?? [];
-    arr.push(e);
-    equipmentLogsMap[e.boq_item_id] = arr;
   }
 
   /* 9a. Equipment planner list (20260931000000) — planned equipment entries
@@ -753,7 +737,6 @@ export async function getBoqData(projectId: string): Promise<BoqDashboardData> {
     progressMap,
     progressConfigs,
     labourLogs: labourLogsMap,
-    equipmentLogs: equipmentLogsMap,
     equipmentPlan: equipmentPlanMap,
     itemMaterials: itemMaterialsMap,
     materialIssues: materialIssuesMap,
@@ -775,8 +758,10 @@ export async function createBoqItem(
   projectId: string,
   input: {
     section_id: string;
-    description: string;
-    unit: string;
+    description?: string | null;
+    name?: string | null;
+    note?: string | null;
+    unit?: string | null;
     agreed_quantity: number;
     /* DB keeps rate (NOT NULL); the UI no longer collects it — omitted here
        means 0 (only the material-link path sets a real rate server-side). */
@@ -809,12 +794,6 @@ export async function createBoqItem(
       };
     }
 
-    if (!input.description?.trim()) {
-      return { success: false, error: "Description is required." };
-    }
-    if (!input.unit?.trim()) {
-      return { success: false, error: "Unit is required." };
-    }
     if (typeof input.agreed_quantity !== "number" || input.agreed_quantity <= 0) {
       return {
         success: false,
@@ -877,8 +856,10 @@ export async function createBoqItem(
         project_id: projectId,
         section_id: input.section_id,
         item_number: nextNumber,
-        description: input.description.trim(),
-        unit: input.unit.trim(),
+        description: input.description?.trim() || null,
+        name: input.name?.trim() || null,
+        note: input.note?.trim() || null,
+        unit: input.unit?.trim() || null,
         agreed_quantity: input.agreed_quantity,
         rate: createRate,
         item_type: input.item_type,
@@ -1020,8 +1001,10 @@ export async function updateBoqItem(
   boqItemId: string,
   input: {
     section_id?: string;
-    description?: string;
-    unit?: string;
+    description?: string | null;
+    name?: string | null;
+    note?: string | null;
+    unit?: string | null;
     agreed_quantity?: number;
     rate?: number;
     item_type?: BoqItemType;
@@ -1033,6 +1016,9 @@ export async function updateBoqItem(
       material_id: string;
       required_quantity: number;
     }[] | null;
+    /* Progress-tracker config for kind=work items — validated and upserted via
+       updateProgressConfig when present (optional: undefined leaves it as-is). */
+    progressConfig?: ProgressConfigInput;
   }
 ): Promise<{ success: boolean; error?: string }> {
   try {
@@ -1046,8 +1032,10 @@ export async function updateBoqItem(
     }
 
     const updates: Record<string, unknown> = {};
-    if (input.description !== undefined) updates.description = input.description.trim();
-    if (input.unit !== undefined) updates.unit = input.unit.trim();
+    if (input.description !== undefined) updates.description = input.description?.trim() || null;
+    if (input.name !== undefined) updates.name = input.name?.trim() || null;
+    if (input.note !== undefined) updates.note = input.note?.trim() || null;
+    if (input.unit !== undefined) updates.unit = input.unit?.trim() || null;
     if (input.agreed_quantity !== undefined) updates.agreed_quantity = input.agreed_quantity;
     if (input.rate !== undefined) updates.rate = input.rate;
     if (input.item_type !== undefined) updates.item_type = input.item_type;
@@ -1055,19 +1043,39 @@ export async function updateBoqItem(
     if (input.section_id !== undefined) updates.section_id = input.section_id;
     if (input.material_id !== undefined) updates.material_id = input.material_id || null;
 
-    if (Object.keys(updates).length === 0) {
+    if (Object.keys(updates).length === 0 && !input.progressConfig) {
       return { success: false, error: "No changes to save." };
     }
 
-    const { error: updateError } = await supabase
-      .from("boq_items")
-      .update(updates)
-      .eq("id", boqItemId)
-      .eq("project_id", projectId);
+    if (Object.keys(updates).length > 0) {
+      const { error: updateError } = await supabase
+        .from("boq_items")
+        .update(updates)
+        .eq("id", boqItemId)
+        .eq("project_id", projectId);
 
-    if (updateError) {
-      console.error("Error updating BOQ item:", updateError);
-      return { success: false, error: updateError.message };
+      if (updateError) {
+        console.error("Error updating BOQ item:", updateError);
+        return { success: false, error: updateError.message };
+      }
+    }
+
+    /* Progress-tracker config — only valid for kind=work items. */
+    if (input.progressConfig) {
+      if (input.kind !== undefined && input.kind !== "work") {
+        return {
+          success: false,
+          error: "Progress trackers only apply to kind=work items.",
+        };
+      }
+      const savedConfig = await updateProgressConfig(
+        projectId,
+        boqItemId,
+        input.progressConfig
+      );
+      if (!savedConfig.success) {
+        return savedConfig;
+      }
     }
 
     /* BOM components — apply after the item update; [] clears the list. */
@@ -1944,14 +1952,6 @@ function normalizeProgressConfig(
   input: ProgressConfigInput
 ): { ok: true; config: NormalizedProgressConfig } | { ok: false; error: string } {
   if (
-    !input.material_enabled &&
-    !input.labour_enabled &&
-    !input.equipment_enabled
-  ) {
-    return { ok: false, error: "At least one tracker must be enabled." };
-  }
-
-  if (
     input.labour_enabled &&
     (!input.labour_planned_target || input.labour_planned_target <= 0)
   ) {
@@ -1964,13 +1964,12 @@ function normalizeProgressConfig(
   let equipment_plan: BoqEquipmentPlanInput[] | null = null;
   if (input.equipment_enabled) {
     const rows = (input.equipment_plan ?? []).filter(
-      (r) => r.equipment_name.trim() !== "" && r.planned_usage > 0
+      (r) => r.equipment_name.trim() !== ""
     );
     if (rows.length === 0) {
       return {
         ok: false,
-        error:
-          "Add at least one planned equipment (name + planned usage greater than zero).",
+        error: "Add at least one planned equipment (name).",
       };
     }
     equipment_plan = rows.map((r) => ({

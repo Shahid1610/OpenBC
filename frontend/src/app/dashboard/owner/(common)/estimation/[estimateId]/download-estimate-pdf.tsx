@@ -55,6 +55,12 @@ function safeFileName(value: string) {
     .replace(/^-|-$/g, "")
 }
 
+function builderCostModelLabel(model: string): string {
+  if (model === "sq_ft_line") return "Sq Ft Line"
+  if (model === "fixed_amount") return "Fixed Amount"
+  return "% of Contract Value"
+}
+
 export default function EstimatePdfActions({
   estimate,
   companyName = "OpenBC",
@@ -170,106 +176,28 @@ export default function EstimatePdfActions({
       }
     ).lastAutoTable?.finalY ?? 100
 
-    let sqftTableStart = finalY + 14
+    const builderCost = estimate.builder_cost
 
-    if (sqftTableStart > 250) {
-      doc.addPage()
-      sqftTableStart = 25
-    }
+    if (builderCost && Number(builderCost.amount) > 0) {
+      let builderTableStart = finalY + 14
 
-    if (estimate.sqft_entries.length > 0) {
-      const sqftRows = estimate.sqft_entries.map((row) => [
-        String(row.item_number),
-        row.description,
-        formatCurrency(row.area_sqft),
-        formatCurrency(row.rate_per_sqft),
-        `INR ${formatCurrency(row.amount)}`,
-      ])
-
-      autoTable(doc, {
-        startY: sqftTableStart,
-
-        head: [["#", "Description", "Area (sq ft)", "Rate (₹/sq ft)", "Amount"]],
-
-        body: sqftRows,
-
-        theme: "grid",
-
-        styles: {
-          font: "helvetica",
-          fontSize: 9,
-          cellPadding: 2.5,
-          valign: "middle",
-        },
-
-        headStyles: {
-          fontStyle: "bold",
-        },
-
-        columnStyles: {
-          0: {
-            halign: "center",
-            cellWidth: 12,
-          },
-
-          2: {
-            halign: "right",
-            cellWidth: 30,
-          },
-
-          3: {
-            halign: "right",
-            cellWidth: 38,
-          },
-
-          4: {
-            halign: "right",
-            cellWidth: 46,
-          },
-        },
-
-        margin: {
-          left: 15,
-          right: 15,
-        },
-      })
-
-      finalY = (
-        doc as jsPDF & {
-          lastAutoTable?: {
-            finalY: number
-          }
-        }
-      ).lastAutoTable?.finalY ?? sqftTableStart
-    }
-
-    const otherEntries = estimate.other_entries.filter(
-      (row) => Number(row.amount) > 0
-    )
-
-    if (otherEntries.length > 0) {
-      const otherRows = otherEntries.map((row) => [
-        String(row.item_number),
-        row.description,
-        row.line_type === "percent_contract"
-          ? `${formatCurrency(row.percent_value ?? 0)}% of contract`
-          : "Fixed amount",
-        `INR ${formatCurrency(row.amount)}`,
-      ])
-
-      let otherTableStart = finalY + 14
-
-      if (otherTableStart > 250) {
+      if (builderTableStart > 250) {
         doc.addPage()
-        otherTableStart = 25
+        builderTableStart = 25
       }
 
       autoTable(doc, {
-        startY: otherTableStart,
+        startY: builderTableStart,
 
-        head: [["#", "Description", "Line", "Amount"]],
+        head: [["Description", "Line", "Amount"]],
 
-        body: otherRows,
+        body: [
+          [
+            builderCost.description,
+            builderCostModelLabel(builderCost.model),
+            `INR ${formatCurrency(builderCost.amount)}`,
+          ],
+        ],
 
         theme: "grid",
 
@@ -285,17 +213,12 @@ export default function EstimatePdfActions({
         },
 
         columnStyles: {
-          0: {
-            halign: "center",
-            cellWidth: 12,
-          },
-
-          2: {
+          1: {
             halign: "right",
             cellWidth: 42,
           },
 
-          3: {
+          2: {
             halign: "right",
             cellWidth: 46,
           },
@@ -313,7 +236,7 @@ export default function EstimatePdfActions({
             finalY: number
           }
         }
-      ).lastAutoTable?.finalY ?? otherTableStart
+      ).lastAutoTable?.finalY ?? builderTableStart
     }
 
     const grandTotal =
@@ -321,14 +244,7 @@ export default function EstimatePdfActions({
         (sum, row) => sum + Number(row.lump_sum),
         0
       ) +
-      estimate.sqft_entries.reduce(
-        (sum, row) => sum + Number(row.amount),
-        0
-      ) +
-      estimate.other_entries.reduce(
-        (sum, row) => sum + Number(row.amount),
-        0
-      )
+      (estimate.builder_cost ? Number(estimate.builder_cost.amount) : 0)
 
     let totalY = finalY + 10
 

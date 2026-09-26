@@ -122,11 +122,8 @@ export function MeasurementLogDialog({
         <div className="flex items-center justify-between border-b px-6 py-4 dark:border-zinc-800">
           <div>
             <h3 className="text-lg font-semibold">
-              {isWork ? "Log Work Done" : "Log Material Used"} — {item.description}
+              {isWork ? "Log Work Done" : "Log Material Used"} — {item.name ?? item.description ?? "—"}
             </h3>
-            <p className="text-xs text-muted-foreground">
-              {item.unit}
-            </p>
           </div>
           <button
             type="button"
@@ -143,18 +140,26 @@ export function MeasurementLogDialog({
           <div className="mb-5 grid grid-cols-3 gap-3">
             <StatBox
               label="Agreed Qty"
-              value={`${item.agreed_quantity.toLocaleString("en-IN")} ${item.unit}`}
+              value={
+                isWork
+                  ? `${item.agreed_quantity.toLocaleString("en-IN")}%`
+                  : item.agreed_quantity.toLocaleString("en-IN")
+              }
             />
             <StatBox
               label={isWork ? "Measured to Date" : "Used to Date"}
-              value={`${measuredQuantity.toLocaleString("en-IN")} ${item.unit}`}
+              value={
+                isWork
+                  ? `${measuredQuantity.toLocaleString("en-IN")}%`
+                  : measuredQuantity.toLocaleString("en-IN")
+              }
             />
             <StatBox
               label={isWork ? "% Complete" : "Remaining"}
               value={
                 isWork
                   ? `${item.agreed_quantity > 0 ? Math.round((measuredQuantity / item.agreed_quantity) * 100) : 0}%`
-                  : `${remaining.toLocaleString("en-IN")} ${item.unit}`
+                  : remaining.toLocaleString("en-IN")
               }
             />
           </div>
@@ -177,7 +182,7 @@ export function MeasurementLogDialog({
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {measuredQuantity.toLocaleString("en-IN")} of{" "}
-                {item.agreed_quantity.toLocaleString("en-IN")} {item.unit} used
+                {item.agreed_quantity.toLocaleString("en-IN")} used
               </p>
             </div>
           )}
@@ -185,7 +190,7 @@ export function MeasurementLogDialog({
           {/* Quantity input */}
           <div className="mb-4">
             <label className="mb-1.5 block text-sm font-medium">
-              {isWork ? "Quantity measured" : "Quantity used"} in this entry ({item.unit})
+              {isWork ? "Quantity measured" : "Quantity used"} in this entry
             </label>
             <input
               type="number"
@@ -199,10 +204,10 @@ export function MeasurementLogDialog({
             {blocked && (
               <p className="mt-1.5 text-sm text-red-600">
                 This entry would take the total to{" "}
-                {newMeasured.toLocaleString("en-IN")} {item.unit} —{" "}
-                {overByQuantity.toLocaleString("en-IN")} {item.unit} past the
+                {newMeasured.toLocaleString("en-IN")} —{" "}
+                {overByQuantity.toLocaleString("en-IN")} past the
                 agreed threshold of{" "}
-                {item.agreed_quantity.toLocaleString("en-IN")} {item.unit}.
+                {item.agreed_quantity.toLocaleString("en-IN")}.
               </p>
             )}
           </div>
@@ -233,7 +238,7 @@ export function MeasurementLogDialog({
               </span>
               <span className="font-medium tabular-nums text-foreground">
                 {isWork
-                  ? `${newMeasured.toLocaleString("en-IN")} / ${item.agreed_quantity.toLocaleString("en-IN")} ${item.unit}`
+                  ? `${newMeasured.toLocaleString("en-IN")} / ${item.agreed_quantity.toLocaleString("en-IN")}%`
                   : `${validDelta ? parsedDelta.toLocaleString("en-IN") : "0"} used · ${newRemaining.toLocaleString("en-IN")} left`}
               </span>
             </div>

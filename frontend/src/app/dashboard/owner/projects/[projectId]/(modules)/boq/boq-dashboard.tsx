@@ -23,7 +23,6 @@ import type {
   BoqItemType,
   BoqItemProgressConfig,
   BoqLabourLog,
-  BoqEquipmentLog,
   BoqEquipmentPlan,
   BoqItemMaterial,
   BoqMaterialIssue,
@@ -165,13 +164,11 @@ export function BoqDashboard({
     items,
     sections,
     logs,
-    materials,
     inventoryMaterials,
     phases,
     progressMap,
     progressConfigs,
     labourLogs,
-    equipmentLogs,
     equipmentPlan,
     itemMaterials,
     milestoneProgress,
@@ -180,39 +177,6 @@ export function BoqDashboard({
     estimate,
     isOwner,
   } = data;
-
-  /* ---- Derived unit list ----
-     The materials catalog is the source of units, but it doesn't guarantee
-     time units (Day/Hour/Month) or the common measurement units exist yet —
-     merge a canonical default set in front, then everything derived from
-     materials, deduped case/format-insensitively. */
-  const unitList = useMemo(() => {
-    const DEFAULT_UNITS = [
-      "Cum",
-      "Sqm",
-      "m",
-      "Kg",
-      "Ton",
-      "Nos",
-      "No",
-      "Sqft",
-      "Litre",
-      "Day",
-      "Hour",
-      "Week",
-      "Month",
-    ];
-    const fromMaterials = materials.map((m) => m.unit_of_measure);
-    const seen = new Set<string>();
-    const merged: string[] = [];
-    for (const u of [...DEFAULT_UNITS, ...fromMaterials]) {
-      const key = u.trim().toLowerCase().replace(/[.\s]+/g, " ");
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      merged.push(u.trim());
-    }
-    return merged.sort((a, b) => a.localeCompare(b));
-  }, [materials]);
 
   /* ---- Section summaries ---- */
   const sectionSummaries: SectionSummary[] = useMemo(() => {
@@ -644,7 +608,7 @@ export function BoqDashboard({
                   setDeleteConfirm({
                     type: "item",
                     id: item.id,
-                    label: `IT${item.item_number} — ${item.description}`,
+                    label: `IT${item.item_number} — ${item.name ?? item.description ?? ""}`,
                   })
                 }
                 onMeasure={(item) =>
@@ -659,7 +623,6 @@ export function BoqDashboard({
                 getProgress={getProgress}
                 progressConfigs={progressConfigs}
                 labourLogs={labourLogs}
-                equipmentLogs={equipmentLogs}
                 equipmentPlan={equipmentPlan}
                 itemMaterials={itemMaterials}
                 milestoneProgress={milestoneProgress}
@@ -667,7 +630,6 @@ export function BoqDashboard({
                 stockMaterials={stockMaterials}
                 inventoryMaterials={inventoryMaterials}
                 materialIssues={data.materialIssues}
-                currentUserId={data.currentUserId}
                 phases={phases}
                 onSetPhase={(sectionId, phaseId) =>
                   handleSetSectionPhase(sectionId, phaseId)
@@ -712,7 +674,7 @@ export function BoqDashboard({
                           </td>
                           <td className="px-4 py-3">
                             {log.boq_item
-                              ? `IT${log.boq_item.item_number} — ${log.boq_item.description}`
+                              ? `IT${log.boq_item.item_number} — ${log.boq_item.name ?? log.boq_item.description ?? ""}`
                               : "—"}
                           </td>
                           <td className="px-4 py-3">
@@ -807,10 +769,19 @@ export function BoqDashboard({
         sections={sections}
         mode={itemDialog.mode}
         item={itemDialog.item ?? null}
-        units={unitList}
         linkableMaterials={inventoryMaterials}
         initialMaterials={
           itemDialog.item ? itemMaterials[itemDialog.item.id] ?? [] : []
+        }
+        progressConfig={
+          itemDialog.item ? progressConfigs[itemDialog.item.id] ?? null : null
+        }
+        initialEquipmentPlan={
+          itemDialog.item
+            ? (equipmentPlan[itemDialog.item.id] ?? []).map(
+                (e) => e.equipment_name
+              )
+            : []
         }
         onSuccess={() => window.location.reload()}
       />
@@ -895,7 +866,7 @@ export function BoqDashboard({
             vendors={requestDialog.vendors}
             boqItem={{
               id: requestDialog.item.id,
-              description: requestDialog.item.description,
+              description: requestDialog.item.description ?? "",
             }}
           />
         )}
@@ -988,7 +959,6 @@ function SectionCard({
   getProgress,
   progressConfigs,
   labourLogs,
-  equipmentLogs,
   equipmentPlan,
   itemMaterials,
   milestoneProgress,
@@ -996,7 +966,6 @@ function SectionCard({
   stockMaterials,
   inventoryMaterials,
   materialIssues,
-  currentUserId,
   phases,
   onSetPhase,
 }: {
@@ -1017,7 +986,6 @@ function SectionCard({
   getProgress: (item: BoqItem) => number;
   progressConfigs: Record<string, BoqItemProgressConfig>;
   labourLogs: Record<string, BoqLabourLog[]>;
-  equipmentLogs: Record<string, BoqEquipmentLog[]>;
   equipmentPlan: Record<string, BoqEquipmentPlan[]>;
   itemMaterials: Record<string, BoqItemMaterial[]>;
   milestoneProgress: Record<string, number>;
@@ -1025,7 +993,6 @@ function SectionCard({
   stockMaterials: Record<string, number>;
   inventoryMaterials: BoqMaterial[];
   materialIssues: Record<string, BoqMaterialIssue[]>;
-  currentUserId: string;
   phases: BoqProjectPhase[];
   onSetPhase: (sectionId: string, phaseId: string | null) => void;
 }) {
@@ -1150,7 +1117,13 @@ function SectionCard({
                       ? Math.round((measured / item.agreed_quantity) * 1000) / 10
                       : 0;
                   const isWork = item.item_type === "work";
-                  const hasTrackers = item.kind === "work";
+                  const cfgRow = progressConfigs[item.id];
+                  const trackersConfigured =
+                    !!cfgRow &&
+                    (cfgRow.material_enabled ||
+                      cfgRow.labour_enabled ||
+                      cfgRow.equipment_enabled);
+                  const hasTrackers = item.kind === "work" && trackersConfigured;
                   const historyOpen = expandedHistory.has(item.id);
                   const trackersOpen = hasTrackers && expandedTrackers.has(item.id);
                   const historyRows = historyOpen
@@ -1164,7 +1137,7 @@ function SectionCard({
                         {item.item_number}
                       </td>
                       <td className="px-2 py-3">
-                        <span className="font-medium">{item.description}</span>
+                        <span className="font-medium">{item.name ?? item.description ?? "—"}</span>
                         <div className="mt-0.5 flex items-center gap-1.5">
                           <span
                             className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${kindPillColor(item.kind)}`}
@@ -1400,7 +1373,6 @@ function SectionCard({
                               measured={measured}
                               config={progressConfigs[item.id]}
                               labourLogs={labourLogs[item.id] ?? []}
-                              equipmentLogs={equipmentLogs[item.id] ?? []}
                               equipmentPlan={equipmentPlan[item.id] ?? []}
                               components={itemMaterials[item.id] ?? []}
                               milestoneProgress={
@@ -1414,8 +1386,6 @@ function SectionCard({
                               stockMaterials={stockMaterials}
                               inventoryMaterials={inventoryMaterials}
                               materialIssues={materialIssues[item.id] ?? []}
-                              currentUserId={currentUserId}
-                              isOwner={isOwner}
                               onChanged={() => window.location.reload()}
                             />
                           </td>

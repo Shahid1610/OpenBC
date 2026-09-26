@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { IconX, IconPlus } from "@tabler/icons-react";
-import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial, BoqSection, BoqItemMaterial } from "./types";
+import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial, BoqSection, BoqItemMaterial, BoqItemProgressConfig } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
 import type { ProgressConfigInput } from "./actions";
 
@@ -16,145 +16,6 @@ const WORK_KINDS: { value: BoqItemKind; label: string }[] = [
    progress-tracker configuration (seeded with Material @ 100% on insert). */
 const DEFAULT_WORK_KIND: BoqItemKind = WORK_KINDS[0].value;
 
-/* Unit prioritizing per kind — the shared unit list is reused as-is, just
-   reordered so the units that fit each kind are easy to find:
-   Work            -> measurement units (Cum, Sqm, m, Kg, Nos, ...)
-   Labour          -> Day / Month (person-days/months)
-   Equipment hire  -> Day / Hour / Week / Month (time hired) */
-const WORK_UNIT_PRIORITY = [
-  "cum",
-  "cu m",
-  "cu.m",
-  "cu. m",
-  "sqm",
-  "sq m",
-  "sq.m",
-  "sq. m",
-  "m",
-  "mtr",
-  "mtrs",
-  "metre",
-  "meters",
-  "metres",
-  "kg",
-  "ton",
-  "tons",
-  "t",
-  "nos",
-  "no",
-  "sqft",
-  "sq ft",
-  "litre",
-  "litres",
-  "liter",
-  "liters",
-  "l",
-  "pcs",
-  "pc",
-  "piece",
-  "pieces",
-  "bundle",
-  "bundles",
-  "roll",
-  "rolls",
-  "each",
-];
-const LABOUR_UNIT_PRIORITY = ["day", "days", "hour", "hours", "month", "months"];
-const EQUIPMENT_UNIT_PRIORITY = ["day", "days", "hour", "hours", "week", "weeks", "month", "months"];
-
-/* Time units are only ever valid for Labour / Equipment hire kinds — they are
-   filtered OUT of the unit list for Work / Material items and vica-versa. */
-const TIME_UNIT_KEYS = new Set([
-  "day",
-  "days",
-  "hour",
-  "hours",
-  "week",
-  "weeks",
-  "month",
-  "months",
-]);
-
-const TIME_UNIT_LABELS: Record<string, string> = {
-  day: "Days",
-  days: "Days",
-  hour: "Hours",
-  hours: "Hours",
-  week: "Weeks",
-  weeks: "Weeks",
-  month: "Months",
-  months: "Months",
-};
-
-function normalizeUnit(u: string): string {
-  return u.trim().toLowerCase().replace(/[.\s]+/g, " ");
-}
-
-function prioritizedUnits(units: string[], priority: string[]): string[] {
-  const normalizedPriority = priority.map(normalizeUnit);
-  const matched = units.filter((u) => normalizedPriority.includes(normalizeUnit(u)));
-  const rest = units.filter((u) => !normalizedPriority.includes(normalizeUnit(u)));
-  return [...matched, ...rest];
-}
-
-/* Authoritative unit list for WORK line items — the dropdown ONLY offers
-   these canonical units for work kind, regardless of what the materials
-   catalog stores. Synonyms map to the canonical label; anything else that
-   doesn't map to one of these eight is removed from the work picker. */
-const WORK_UNIT_ALLOWLIST: Record<string, string> = {
-  cum: "Cum",
-  "cu m": "Cum",
-  "cubic meter": "Cum",
-  "cubic metre": "Cum",
-  "cubic meters": "Cum",
-  "cubic metres": "Cum",
-  sqm: "Sqm",
-  "sq m": "Sqm",
-  "square meter": "Sqm",
-  "square metre": "Sqm",
-  "square meters": "Sqm",
-  "square metres": "Sqm",
-  m: "m",
-  mtr: "m",
-  mtrs: "m",
-  mt: "m",
-  metre: "m",
-  metres: "m",
-  meter: "m",
-  meters: "m",
-  kg: "Kg",
-  kgs: "Kg",
-  kilogram: "Kg",
-  kilograms: "Kg",
-  ton: "Ton",
-  tons: "Ton",
-  tonne: "Ton",
-  tonnes: "Ton",
-  nos: "Nos",
-  no: "Nos",
-  sqft: "Sqft",
-  "sq ft": "Sqft",
-  "square feet": "Sqft",
-  "square foot": "Sqft",
-  litre: "Litre",
-  litres: "Litre",
-  liter: "Litre",
-  liters: "Litre",
-  lt: "Litre",
-};
-
-function workUnitOptions(units: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const u of units) {
-    const label = WORK_UNIT_ALLOWLIST[normalizeUnit(u)];
-    if (!label || seen.has(label)) continue;
-    seen.add(label);
-    out.push(label);
-  }
-  return out;
-}
-
 interface BoqItemDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -164,10 +25,14 @@ interface BoqItemDialogProps {
   sections: BoqSection[];
   mode: "add" | "edit";
   item?: BoqItem | null;
-  units: string[];
   linkableMaterials: BoqMaterial[];
   /* Existing material components for the item being edited (20261002000000). */
   initialMaterials?: BoqItemMaterial[];
+  /* Saved progress-tracker config (boq_item_progress_config) for the item
+     being edited — pre-fills the tracker toggles so edits can change them. */
+  progressConfig?: BoqItemProgressConfig | null;
+  /* Saved equipment plan names for the item being edited. */
+  initialEquipmentPlan?: string[];
   onSuccess: () => void;
 }
 
@@ -178,11 +43,12 @@ export function BoqItemDialog({
   sectionId,
   sectionName,
   sections,
-  mode,
+  mode, 
   item,
-  units,
   linkableMaterials,
   initialMaterials,
+  progressConfig,
+  initialEquipmentPlan,
   onSuccess,
 }: BoqItemDialogProps) {
   /* Type is fixed: every line item is a Work-done item. Only legacy Material
@@ -194,27 +60,15 @@ export function BoqItemDialog({
   );
   const [selectedSectionId, setSelectedSectionId] = useState(sectionId);
   const [materialId, setMaterialId] = useState(item?.material_id ?? "");
-  const [description, setDescription] = useState(item?.description ?? "");
+  const [name, setName] = useState(item?.name ?? "");
+  const [note, setNote] = useState(item?.note ?? "");
   const [unit, setUnit] = useState(item?.unit ?? "");
-  const [agreedQty, setAgreedQty] = useState<string>(
-    item?.agreed_quantity?.toString() ?? ""
-  );
 
   const [matEnabled, setMatEnabled] = useState(true);
   const [labEnabled, setLabEnabled] = useState(false);
   const [labTarget, setLabTarget] = useState("");
   const [eqEnabled, setEqEnabled] = useState(false);
-  const [equipmentPlan, setEquipmentPlan] = useState<
-    { name: string; usage: string }[]
-  >([]);
-
-  /* Optional auto-linked Material used line item (20260928000000): picking a
-     catalog material + planned quantity creates a linked material line under
-     this item; logging material usage then advances BOTH this work item's
-     Material tracker and that material line's own progress. */
-  const [linkMaterial, setLinkMaterial] = useState(false);
-  const [linkMaterialId, setLinkMaterialId] = useState("");
-  const [linkPlannedQty, setLinkPlannedQty] = useState("");
+  const [equipmentPlan, setEquipmentPlan] = useState<string[]>([]);
 
   /* Material components / BOM (20261002000000) — multiple inventory materials
      this work item consumes, each with a required quantity. Drives the
@@ -232,18 +86,21 @@ export function BoqItemDialog({
       setKind(item?.kind ?? DEFAULT_WORK_KIND);
       setSelectedSectionId(sectionId);
       setMaterialId(item?.material_id ?? "");
-      setDescription(item?.description ?? "");
+      setName(item?.name ?? "");
+      setNote(item?.note ?? "");
       setUnit(item?.unit ?? "");
-      setAgreedQty(item?.agreed_quantity?.toString() ?? "");
       setError(null);
-      setMatEnabled(true);
-      setLabEnabled(false);
-      setLabTarget("");
-      setEqEnabled(false);
-      setEquipmentPlan([]);
-      setLinkMaterial(false);
-      setLinkMaterialId("");
-      setLinkPlannedQty("");
+      setMatEnabled(progressConfig?.material_enabled ?? true);
+      setLabEnabled(progressConfig?.labour_enabled ?? false);
+      setLabTarget(
+        progressConfig?.labour_planned_target
+          ? String(progressConfig.labour_planned_target)
+          : ""
+      );
+      setEqEnabled(progressConfig?.equipment_enabled ?? false);
+      setEquipmentPlan(
+        progressConfig?.equipment_enabled ? (initialEquipmentPlan ?? []) : []
+      );
       setMaterialRows(
         (initialMaterials ?? []).map((m) => ({
           material_id: m.material_id,
@@ -251,7 +108,7 @@ export function BoqItemDialog({
         }))
       );
     }
-  }, [open, item, sectionId]);
+  }, [open, item, sectionId, progressConfig, initialEquipmentPlan]);
 
   /* Reset kind when item_type changes — material items always have
      kind = 'material' ('consumable' was removed from the backing enum,
@@ -265,62 +122,6 @@ export function BoqItemDialog({
   }, [itemType, kind]);
   if (!open) return null;
 
-  const parsedQty = parseFloat(agreedQty);
-
-  /* Per-kind unit list — the shared list is FILTERED, not just reordered:
-     Labour / Equipment hire only get time units (Day/Hour/Week/Month).
-     Work items only get the canonical WORK_UNIT_ALLOWLIST (Cum, Sqm, m, Kg,
-     Ton, Nos, Sqft, Litre) — every other unit is removed from the picker.
-     Legacy Material rows keep the full measurement unit list, unchanged. */
-  const isTimeKind = kind === "labour" || kind === "equipment_hire";
-  const kindFilteredUnits = isTimeKind
-    ? units.filter((u) => TIME_UNIT_KEYS.has(normalizeUnit(u)))
-    : units.filter((u) => !TIME_UNIT_KEYS.has(normalizeUnit(u)));
-  let unitOptions: string[];
-  if (isTimeKind) {
-    unitOptions = prioritizedUnits(
-      kindFilteredUnits,
-      kind === "labour" ? LABOUR_UNIT_PRIORITY : EQUIPMENT_UNIT_PRIORITY
-    );
-  } else if (kind === "work") {
-    unitOptions = workUnitOptions(kindFilteredUnits);
-  } else {
-    unitOptions = prioritizedUnits(kindFilteredUnits, WORK_UNIT_PRIORITY);
-  }
-
-  /* Linked material and its unit — when a material is linked, the unit is
-     locked to the material's unit_of_measure (no other unit is allowed).
-     The current unit is always kept visible even when it maps to nothing in
-     the picker (special material unit, or a legacy value), so edits never
-     blank out. */
-  const linkedMaterial = linkableMaterials.find((m) => m.id === materialId);
-  const lockedUnit = linkedMaterial?.unit_of_measure?.trim() ?? "";
-  const unitLocked = itemType === "material" && lockedUnit !== "";
-  const lockedUnitInList = unitOptions.some(
-    (u) => normalizeUnit(u) === normalizeUnit(lockedUnit)
-  );
-  const currentUnitMissing =
-    unit.trim() !== "" &&
-    !unitOptions.some((u) => normalizeUnit(u) === normalizeUnit(unit));
-  const displayUnitOptions =
-    (unitLocked && !lockedUnitInList) || currentUnitMissing
-      ? [unit.trim(), ...unitOptions].filter((u) => u !== "")
-      : unitOptions;
-
-  /* Agreed-quantity placeholder adapts to the selected unit for every work
-     type kind — Labour ("Days of labour"), Equipment hire ("Days hired"),
-     Work with a time unit ("Days of work"); measurement units keep "0". */
-  const normalizedSelectedUnit = normalizeUnit(unit);
-  const timeUnitLabel = TIME_UNIT_LABELS[normalizedSelectedUnit];
-  const quantityPlaceholder =
-    itemType === "material" || !timeUnitLabel
-      ? "0"
-      : kind === "labour"
-        ? `${timeUnitLabel} of labour`
-        : kind === "equipment_hire"
-          ? `${timeUnitLabel} hired`
-          : `${timeUnitLabel} of work`;
-
   function pickMaterial(id: string) {
     setMaterialId(id);
     const mat = linkableMaterials.find((m) => m.id === id);
@@ -329,73 +130,28 @@ export function BoqItemDialog({
     }
   }
 
-  /* Material line items can't be reduced during an edit — the committed
-     agreed_quantity is a floor. Typing is left free (so increases type
-     naturally), but any value that lands below the floor is refused on blur
-     and on save, snapping the field back to the committed quantity. */
-  const materialQtyFloor =
-    mode === "edit" && itemType === "material"
-      ? ((item?.agreed_quantity ?? 0) as number)
-      : null;
-
-  function handleAgreedQtyBlur() {
-    if (materialQtyFloor == null) return;
-    const n = Number(agreedQty);
-    if (agreedQty !== "" && !isNaN(n) && n < materialQtyFloor) {
-      setAgreedQty(String(materialQtyFloor));
-      setError(
-        `This material's agreed quantity is committed at ${materialQtyFloor} — it can only increase when editing.`
-      );
-    }
-  }
-
   async function handleSubmit() {
     const finalUnit = unit.trim();
 
-    if (!description.trim()) {
-      setError("Description is required.");
-      return;
-    }
-    if (!finalUnit) {
-      setError("Unit is required.");
-      return;
-    }
-    if (isNaN(parsedQty) || parsedQty <= 0) {
-      setError("Agreed quantity must be > 0.");
-      return;
-    }
-    /* Material line items: editing can only correct UP (commit more). You
-       cannot reduce an already-committed agreed quantity here — decreases go
-       through the stock/future-additions flow (returns/adjustments recorded on
-       the material, which then reflect on the line). */
-    if (
-      mode === "edit" &&
-      itemType === "material" &&
-      (item?.agreed_quantity ?? 0) > 0 &&
-      parsedQty < (item?.agreed_quantity ?? 0)
-    ) {
-      setError(
-        `Material agreed quantity can only increase when editing (current: ${item?.agreed_quantity}). Decreases are handled through future stock adjustments.`
-      );
-      return;
-    }
+    /* Agreed quantity is no longer collected on the form — new items default
+       to 100 (so measured value doubles as a percentage: measured/100 x 100);
+       edits keep the item's committed quantity. */
+    const agreedQty =
+      mode === "edit" ? (item?.agreed_quantity ?? 100) : 100;
 
     /* Tracker config only applies to new kind=work items — defaults are
-       Material enabled (its cap is the item's agreed quantity). A linked
-       material line also forces Material tracking ON (the DB requires it to
-       log usage). Weights are auto = equal split among enabled trackers. */
-    const linkChosen = mode === "add" && linkMaterial && linkMaterialId !== "";
-    const effectiveMatEnabled = matEnabled || linkChosen;
+       Material enabled (its cap is the item's agreed quantity). Weights are
+       auto = equal split among enabled trackers. */
     const equipmentPlanRows = equipmentPlan
-      .filter((r) => r.name.trim() !== "" && parseFloat(r.usage) > 0)
-      .map((r) => ({
-        equipment_name: r.name.trim(),
-        planned_usage: parseFloat(r.usage),
+      .filter((name) => name.trim() !== "")
+      .map((name) => ({
+        equipment_name: name.trim(),
+        planned_usage: 0,
       }));
     const trackerConfig: ProgressConfigInput | undefined =
-      mode === "add" && kind === "work"
+      kind === "work"
         ? {
-            material_enabled: effectiveMatEnabled,
+            material_enabled: matEnabled,
             labour_enabled: labEnabled,
             labour_planned_target: labEnabled
               ? parseFloat(labTarget) || null
@@ -404,14 +160,6 @@ export function BoqItemDialog({
             equipment_plan: eqEnabled ? equipmentPlanRows : null,
           }
         : undefined;
-
-    if (linkChosen) {
-      const planned = parseFloat(linkPlannedQty);
-      if (isNaN(planned) || planned <= 0) {
-        setError("A planned material quantity greater than 0 is required.");
-        return;
-      }
-    }
 
     if (trackerConfig) {
       if (trackerConfig.labour_enabled &&
@@ -425,7 +173,7 @@ export function BoqItemDialog({
         (!equipmentPlanRows || equipmentPlanRows.length === 0)
       ) {
         setError(
-          "Add at least one planned equipment (name + planned usage greater than 0)."
+          "Add at least one planned equipment (name)."
         );
         return;
       }
@@ -465,22 +213,15 @@ export function BoqItemDialog({
 
     const payload = {
       section_id: selectedSectionId,
-      description: description.trim(),
-      unit: finalUnit,
-      agreed_quantity: parsedQty,
+      name: name.trim() || null,
+      note: note.trim() || null,
+      unit: finalUnit || null,
+      agreed_quantity: agreedQty,
       item_type: itemType,
       kind,
       material_id: materialId || null,
       ...(trackerConfig ? { progressConfig: trackerConfig } : {}),
       ...(itemMaterials ? { itemMaterials } : {}),
-      ...(linkChosen
-        ? {
-            materialLink: {
-              material_id: linkMaterialId,
-              planned_quantity: parseFloat(linkPlannedQty),
-            },
-          }
-        : {}),
     };
 
     const result =
@@ -587,15 +328,27 @@ export function BoqItemDialog({
             </>
           )}
 
-          {/* Description */}
+          {/* Name */}
           <div className="mb-4">
-            <label className="mb-1.5 block text-sm font-medium">Description</label>
+            <label className="mb-1.5 block text-sm font-medium">Name</label>
             <input
               type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-              placeholder={itemType === "material" ? "e.g. Cement — OPC 53 grade, 50kg bags" : "e.g. Excavation for foundation"}
+              placeholder={itemType === "material" ? "e.g. Cement bags" : "e.g. Excavation"}
+            />
+          </div>
+
+          {/* Note */}
+          <div className="mb-4">
+            <label className="mb-1.5 block text-sm font-medium">Note</label>
+            <textarea
+              rows={2}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
+              placeholder={itemType === "material" ? "Optional note about this material line." : "Optional note about this work item."}
             />
           </div>
 
@@ -634,136 +387,6 @@ export function BoqItemDialog({
                     line from the BOQ dashboard.
                   </p>
                 </>
-              )}
-            </div>
-          )}
-
-          {/* Unit + Agreed Quantity */}
-          <div className="mb-4 grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1.5 block text-sm font-medium">Unit</label>
-              <select
-                value={unit}
-                onChange={(e) => setUnit(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-              >
-                <option value="">Select unit</option>
-                {displayUnitOptions.map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
-              </select>
-              {unitLocked && (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Linked material&apos;s unit is {lockedUnit} — you can pick a
-                  different unit if needed.
-                </p>
-              )}
-            </div>
-            <div>
-              <label className="mb-1.5 block text-sm font-medium">
-                Agreed Quantity
-              </label>
-              <input
-                type="number"
-                min="0.01"
-                step="any"
-                value={agreedQty}
-                onChange={(e) => setAgreedQty(e.target.value)}
-                onBlur={handleAgreedQtyBlur}
-                onFocus={(e) => e.currentTarget.select()}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-                placeholder={quantityPlaceholder}
-              />
-              {mode === "edit" && itemType === "material" && (
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Material agreed quantity can only{" "}
-                  <span className="font-medium">increase</span> when editing —
-                  it commits more supply. To reduce it, use the stock flow
-                  (adjustments/returns on the material).
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Linked material — optional, new work items only. Auto-creates a
-              Material used line item under this item; logging material usage
-              then advances this work item's Material tracker AND the linked
-              material line together (from project stock). */}
-          {mode === "add" && itemType === "work" && kind === "work" && (
-            <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
-              <label className="flex items-center gap-3">
-                <input
-                  type="checkbox"
-                  checked={linkMaterial}
-                  onChange={(e) => {
-                    setLinkMaterial(e.target.checked);
-                    if (e.target.checked && linkPlannedQty === "") {
-                      setLinkPlannedQty(agreedQty || "");
-                    }
-                    if (e.target.checked) setMatEnabled(true);
-                  }}
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
-                />
-                <span className="text-sm font-medium">
-                  Link a Material used line to this item
-                </span>
-              </label>
-
-              {linkMaterial && (
-                <div className="mt-3 space-y-3">
-                  {linkableMaterials.length === 0 ? (
-                    <p className="text-xs text-amber-600">
-                      No materials on the inventory module for this project yet —
-                      add stock in the Inventory module first, then link it here.
-                    </p>
-                  ) : (
-                    <>
-                      <label className="block">
-                        <span className="mb-1 block text-xs text-muted-foreground">
-                          Material (from project stock)
-                        </span>
-                        <select
-                          value={linkMaterialId}
-                          onChange={(e) => setLinkMaterialId(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-                        >
-                          <option value="">Select material…</option>
-                          {linkableMaterials.map((m) => (
-                            <option key={m.id} value={m.id}>
-                              {m.name} ({m.unit_of_measure})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="block">
-                        <span className="mb-1 block text-xs text-muted-foreground">
-                          Planned quantity (
-                          {linkableMaterials.find((m) => m.id === linkMaterialId)
-                            ?.unit_of_measure ??
-                            linkableMaterials[0]?.unit_of_measure ??
-                            "unit"}
-                          )
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={linkPlannedQty}
-                          onChange={(e) => setLinkPlannedQty(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-                          placeholder="e.g. 150"
-                        />
-                      </label>
-                      <p className="text-xs text-muted-foreground">
-                        A Material used line item is created in the same section.
-                        Logging material for this work item deducts stock and
-                        advances both trackers.
-                      </p>
-                    </>
-                  )}
-                </div>
               )}
             </div>
           )}
@@ -865,11 +488,11 @@ export function BoqItemDialog({
             </div>
           )}
 
-          {/* Progress trackers — optional, for new kind=work items only.
+          {/* Progress trackers — for kind=work items (add and edit).
               Defaults to Material enabled (cap = the item's agreed quantity).
               Weights are auto-computed as an equal split among enabled
               trackers — no manual %. */}
-          {mode === "add" && itemType === "work" && kind === "work" && (
+          {itemType === "work" && kind === "work" && (
             <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
               <p className="mb-3 text-sm font-medium">Progress trackers</p>
 
@@ -914,15 +537,12 @@ export function BoqItemDialog({
                     onChange={(e) => {
                       setEqEnabled(e.target.checked);
                       if (e.target.checked && equipmentPlan.length === 0) {
-                        setEquipmentPlan([{ name: "", usage: "" }]);
+                        setEquipmentPlan([""]);
                       }
                     }}
                     className="h-4 w-4 rounded border-slate-300 text-blue-600"
                   />
                   <span className="text-sm">Equipment</span>
-                  <span className="text-xs text-muted-foreground">
-                    planned list — each row = name + planned usage
-                  </span>
                 </label>
 
                 {eqEnabled && (
@@ -930,35 +550,20 @@ export function BoqItemDialog({
                     {equipmentPlan.map((row, i) => (
                       <div
                         key={i}
-                        className="grid grid-cols-[minmax(0,1fr)_4.5rem_auto] items-center gap-2"
+                        className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2"
                       >
                         <input
                           type="text"
-                          value={row.name}
+                          value={row}
                           onChange={(e) =>
                             setEquipmentPlan((prev) =>
                               prev.map((r, idx) =>
-                                idx === i ? { ...r, name: e.target.value } : r
+                                idx === i ? e.target.value : r
                               )
                             )
                           }
                           placeholder="Equipment name"
                           className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          step="any"
-                          value={row.usage}
-                          onChange={(e) =>
-                            setEquipmentPlan((prev) =>
-                              prev.map((r, idx) =>
-                                idx === i ? { ...r, usage: e.target.value } : r
-                              )
-                            )
-                          }
-                          placeholder="Usage"
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm tabular-nums focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
                         />
                         <button
                           type="button"
@@ -977,10 +582,7 @@ export function BoqItemDialog({
                     <button
                       type="button"
                       onClick={() =>
-                        setEquipmentPlan((prev) => [
-                          ...prev,
-                          { name: "", usage: "" },
-                        ])
+                        setEquipmentPlan((prev) => [...prev, ""])
                       }
                       className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:border-slate-400 hover:text-foreground dark:border-zinc-700"
                     >
@@ -990,13 +592,6 @@ export function BoqItemDialog({
                   </div>
                 )}
               </div>
-
-              <p className="mt-3 text-xs text-muted-foreground">
-                Weights are automatic — an equal split across the enabled
-                trackers (e.g. 2 trackers = 50/50), so the overall progress on
-                this item updates live as you log material, labour and
-                equipment usage.
-              </p>
             </div>
           )}
 

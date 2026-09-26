@@ -42,8 +42,10 @@ export interface BoqItem {
   project_id: string;
   section_id: string;
   item_number: number;
-  description: string;
-  unit: string;
+  description: string | null;
+  name: string | null;
+  note: string | null;
+  unit: string | null;
   agreed_quantity: number;
   rate: number;
   kind: BoqItemKind;
@@ -147,7 +149,8 @@ export interface BoqMeasurementLog {
   boq_item?: {
     id: string;
     item_number: number;
-    description: string;
+    name: string | null;
+    description: string | null;
     unit: string;
     agreed_quantity: number;
     rate: number;
@@ -177,7 +180,6 @@ export interface BoqDashboardData {
   progressMap: Record<string, BoqItemProgress>;
   progressConfigs: Record<string, BoqItemProgressConfig>;
   labourLogs: Record<string, BoqLabourLog[]>;
-  equipmentLogs: Record<string, BoqEquipmentLog[]>;
   equipmentPlan: Record<string, BoqEquipmentPlan[]>;
   itemMaterials: Record<string, BoqItemMaterial[]>;
   materialIssues: Record<string, BoqMaterialIssue[]>;
@@ -193,8 +195,8 @@ export interface BoqDashboardData {
 export interface BoqCaptureCandidate {
   id: string;
   itemNumber: number;
-  description: string;
-  unit: string;
+  description: string | null;
+  unit: string | null;
   remainingAllowed: number;
 }
 
@@ -207,7 +209,8 @@ export interface BoqCaptureApplication {
   boq_item: {
     id: string;
     item_number: number;
-    description: string;
+    name: string | null;
+    description: string | null;
     unit: string;
   } | null;
 }
