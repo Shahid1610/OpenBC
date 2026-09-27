@@ -1395,11 +1395,6 @@ export async function recordGoodsReceipt(
   const { error: itemsError } = await supabase
     .from("grn_items")
     .insert(grnItems);
-    if (itemsError) {
-        console.error("GRN ITEMS INSERT ERROR:", itemsError);
-
-  throw new Error("Failed to add GRN items.");
-}
 
   if (itemsError) {
     throw new Error(friendlyDbError(itemsError, "Failed to add GRN items."));
@@ -1435,8 +1430,8 @@ export async function recordVendorInvoice(
     notes?: string | null;
   }
 ) {
-const { supabase, organizationId, user } =
-  await getOwnerContext(projectId);
+  const { supabase, organizationId } = await getOwnerContext(projectId);
+
   const { data: poRow } = await supabase
     .from("purchase_orders")
     .select("total_amount")
@@ -1510,27 +1505,6 @@ const { supabase, organizationId, user } =
   if (error) {
     throw new Error(friendlyDbError(error, "Failed to record invoice."));
   }
-  if (paidAmount > 0) {
-  const { error: paymentError } = await supabase
-    .from("vendor_payments")
-    .insert({
-      vendor_id: input.vendorId,
-      vendor_invoice_id: invoice.id,
-      purchase_order_id: input.purchaseOrderId,
-      payment_date: input.invoiceDate,
-      amount: paidAmount,
-      payment_method: "Invoice Entry",
-      reference_number: `PAY-${invoice.id.replace(/-/g, "").slice(0, 12).toUpperCase()}`,
-      notes: `Initial payment recorded with invoice ${invoice.invoice_number}`,
-      created_by: user.id,
-    });
-
-  if (paymentError) {
-    throw new Error(
-      friendlyDbError(paymentError, "Failed to record vendor payment.")
-    );
-  }
-}
 
   await syncPurchaseOrderStatuses(projectId, input.purchaseOrderId);
 
@@ -1553,8 +1527,8 @@ export async function createVendor(
     rating?: number | null;
   }
 ) {
-const { supabase, organizationId, user } =
-  await getOwnerContext(projectId);
+  const { supabase, organizationId } = await getOwnerContext(projectId);
+
   const { data: vendor, error } = await supabase
     .from("vendors")
     .insert({
@@ -1592,8 +1566,8 @@ export async function createMaterialAction(
     preferredVendorId?: string | null;
   }
 ) {
-const { supabase, organizationId, user } =
-  await getOwnerContext(projectId);
+  const { supabase, organizationId } = await getOwnerContext(projectId);
+
   const name = input.name.trim();
   const unitOfMeasure = input.unitOfMeasure.trim();
   const category = input.category?.trim() || "General Construction";
