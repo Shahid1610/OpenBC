@@ -13,39 +13,38 @@ async function authorizeProject(projectId: string) {
     redirect("/login")
   }
 
-  // 1. Get project
-  const { data: project, error: projectError } = await supabase
-    .from("projects")
-    .select("id, name, code, status, organization_id")
-    .eq("id", projectId)
-    .maybeSingle()
+  const {
+    data: membership,
+    error: membershipError,
+  } = await supabase
+    .from("organization_members")
+    .select("organization_id")
+    .eq("user_id", user.id)
+    .single()
 
-  if (projectError || !project) {
-   
-
+  if (membershipError || !membership) {
     notFound()
   }
 
-  // 2. Verify this user is active owner of THIS project's organization
-  const { data: membership, error: membershipError } = await supabase
-    .from("organization_members")
-    .select("id, organization_id, role, status")
-    .eq("user_id", user.id)
-    .eq("organization_id", project.organization_id)
-    .eq("role", "owner")
-    .eq("status", "active")
-    .maybeSingle()
+  const {
+    data: project,
+    error: projectError,
+  } = await supabase
+    .from("projects")
+    .select("id, name, code, status")
+    .eq("id", projectId)
+    .eq(
+      "organization_id",
+      membership.organization_id
+    )
+    .single()
 
-  if (membershipError || !membership) {
-   
-
+  if (projectError || !project) {
     notFound()
   }
 
   return project
 }
- 
-    
 
 export default async function ProjectLayout({
   children,
@@ -57,6 +56,7 @@ export default async function ProjectLayout({
   }>
 }) {
   const { projectId } = await params
+
   await authorizeProject(projectId)
 
   return <>{children}</>
