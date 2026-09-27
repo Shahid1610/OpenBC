@@ -5,13 +5,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { recordManualSpend } from "./actions";
-import type { BoqItemReference } from "./types";
+import type { ProfitLine } from "./types";
 
 interface ManualSpendDialogProps {
   isOpen: boolean;
   onClose: () => void;
   projectId: string;
-  boqItems: BoqItemReference[];
+  boqItems: ProfitLine[];
   preselectedBoqItemId?: string | null;
   onSuccess?: () => void;
 }
@@ -24,7 +24,7 @@ function ManualSpendDialogContent({
   onSuccess,
 }: Omit<ManualSpendDialogProps, "isOpen">) {
   const [boqItemId, setBoqItemId] = useState<string>(
-    preselectedBoqItemId || (boqItems.length > 0 ? boqItems[0].id : "")
+    preselectedBoqItemId || (boqItems.length > 0 ? boqItems[0].boq_item_id : "")
   );
   const [amount, setAmount] = useState("");
   const [entryDate, setEntryDate] = useState(new Date().toISOString().split("T")[0]);
@@ -32,7 +32,7 @@ function ManualSpendDialogContent({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedItem = boqItems.find((item) => item.id === boqItemId);
+  const selectedItem = boqItems.find((item) => item.boq_item_id === boqItemId);
   const parsedAmount = parseFloat(amount) || 0;
   const isReversal = parsedAmount < 0;
 
@@ -111,8 +111,8 @@ function ManualSpendDialogContent({
                   className="w-full h-8 rounded-md border border-input bg-transparent px-2.5 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring dark:border-zinc-800"
                 >
                   {boqItems.map((item) => (
-                    <option key={item.id} value={item.id} className="bg-background text-foreground">
-                      #{item.item_number} — {item.description} (Budget: ₹{item.agreed_amount.toLocaleString()}) [{item.category}]
+                    <option key={item.boq_item_id} value={item.boq_item_id} className="bg-background text-foreground">
+                      #{item.item_number} — {item.description} (Billed: ₹{item.billed.toLocaleString()}) [{item.kind ?? "work"}]
                     </option>
                   ))}
                 </select>
@@ -123,12 +123,12 @@ function ManualSpendDialogContent({
             {selectedItem && (
               <div className="rounded-md bg-muted/50 p-2.5 space-y-1 border border-zinc-100 dark:border-zinc-800">
                 <div className="flex justify-between text-[11px] text-muted-foreground">
-                  <span>Category: <strong className="text-foreground capitalize">{selectedItem.category}</strong></span>
+                  <span>Kind: <strong className="text-foreground capitalize">{selectedItem.kind ?? "work"}</strong></span>
                   <span>Agreed Qty: <strong className="text-foreground">{selectedItem.agreed_quantity} {selectedItem.unit}</strong></span>
                 </div>
                 <div className="flex justify-between text-[11px] text-muted-foreground">
                   <span>Contract Rate: <strong className="text-foreground">₹{selectedItem.rate.toLocaleString()}/{selectedItem.unit}</strong></span>
-                  <span>Total Budget: <strong className="text-foreground">₹{selectedItem.agreed_amount.toLocaleString()}</strong></span>
+                  <span>Total Billed: <strong className="text-foreground">₹{selectedItem.billed.toLocaleString()}</strong></span>
                 </div>
               </div>
             )}

@@ -8,10 +8,18 @@ type PageProps = {
   params: Promise<{
     projectId: string;
   }>;
+  searchParams: Promise<{
+    newMr?: string;
+    boqItemId?: string;
+    materialId?: string;
+    quantity?: string;
+    unit?: string;
+  }>;
 };
 
-export default async function ProcurementPage({ params }: PageProps) {
+export default async function ProcurementPage({ params, searchParams }: PageProps) {
   const { projectId } = await params;
+  const sp = await searchParams;
   const supabase = await createClient();
 
   /*
@@ -81,6 +89,10 @@ export default async function ProcurementPage({ params }: PageProps) {
       projectName={project.name}
       data={data}
       canApprove={true}
+      initialBoqItemId={sp?.newMr === "1" ? sp.boqItemId || null : null}
+      initialMaterialId={sp?.newMr === "1" ? sp.materialId || null : null}
+      initialQuantity={sp?.newMr === "1" ? sp.quantity || null : null}
+      initialUnit={sp?.newMr === "1" ? sp.unit || null : null}
     />
   );
 }

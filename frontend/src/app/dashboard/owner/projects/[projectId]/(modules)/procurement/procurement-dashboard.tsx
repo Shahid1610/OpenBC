@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   IconBox,
@@ -66,13 +66,28 @@ export function ProcurementDashboard({
   projectName,
   data,
   canApprove = true,
+  initialBoqItemId = null,
+  initialMaterialId = null,
+  initialQuantity = null,
+  initialUnit = null,
 }: {
   projectId: string;
   projectName: string;
   data: ProcurementData;
   canApprove?: boolean;
+  initialBoqItemId?: string | null;
+  initialMaterialId?: string | null;
+  initialQuantity?: string | null;
+  initialUnit?: string | null;
 }) {
   const router = useRouter();
+
+  // Auto-open "Raise Material Request" when arriving from the BOQ Request button.
+  useEffect(() => {
+    if (initialBoqItemId || initialMaterialId) {
+      setRequestDialogOpen(true);
+    }
+  }, [initialBoqItemId, initialMaterialId]);
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<
@@ -938,6 +953,10 @@ export function ProcurementDashboard({
         projectId={projectId}
         materials={data.materials}
         vendors={data.vendors}
+        initialBoqItemId={initialBoqItemId}
+        initialMaterialId={initialMaterialId}
+        initialQuantity={initialQuantity}
+        initialUnit={initialUnit}
       />
 
       <MaterialCreateDialog

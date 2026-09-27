@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -16,6 +16,10 @@ interface MaterialRequestDialogProps {
   vendors: Vendor[];
   onRfqCreated?: (rfqId: string) => void;
   boqItem?: { id: string; description: string } | null;
+  initialBoqItemId?: string | null;
+  initialMaterialId?: string | null;
+  initialQuantity?: string | null;
+  initialUnit?: string | null;
 }
 
 interface MrLineItem {
@@ -39,6 +43,10 @@ export function MaterialRequestDialog({
   vendors,
   onRfqCreated,
   boqItem,
+  initialBoqItemId = null,
+  initialMaterialId = null,
+  initialQuantity = null,
+  initialUnit = null,
 }: MaterialRequestDialogProps) {
   const [procurementPath, setProcurementPath] = useState<ProcurementPath>("full_sourcing");
   const [urgency, setUrgency] = useState<PriorityLevel>("medium");
@@ -46,9 +54,39 @@ export function MaterialRequestDialog({
   const [notes, setNotes] = useState("");
   const [vendorId, setVendorId] = useState("");
   const [items, setItems] = useState<MrLineItem[]>([{ materialId: "", quantity: "", unit: "nos" }]);
+  const [boqItemId, setBoqItemId] = useState<string | null>(initialBoqItemId);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [localMaterials, setLocalMaterials] = useState<Material[]>(materials);
+
+  // Apply a BOQ "Request" prefill each time the dialog opens with new query params.
+  const appliedInitialKey = useRef<string | null>(null);
+  const initialKey = `${initialBoqItemId || ""}|${initialMaterialId || ""}|${initialQuantity || ""}|${initialUnit || ""}`;
+  useEffect(() => {
+    if (!open) return;
+    if (appliedInitialKey.current === initialKey) return;
+    appliedInitialKey.current = initialKey;
+    setBoqItemId(initialBoqItemId || null);
+    if (initialMaterialId) {
+      const mat = localMaterials.find((m) => m.id === initialMaterialId);
+      setItems([
+        {
+          materialId: initialMaterialId,
+          quantity: initialQuantity || "",
+          unit: initialUnit || mat?.unit_of_measure || "nos",
+        },
+      ]);
+      if (procurementPath === "simple_purchase" && mat?.preferred_vendor_id) {
+        setVendorId(mat.preferred_vendor_id);
+      }
+    } else {
+      setItems([{ materialId: "", quantity: "", unit: "nos" }]);
+    }
+  }, [open, initialKey, initialBoqItemId, initialMaterialId, initialQuantity, initialUnit, procurementPath, localMaterials]);
+
+  useEffect(() => {
+    if (!open) appliedInitialKey.current = null;
+  }, [open]);
 
   // Inline "create material" form state
   const [createOpen, setCreateOpen] = useState(false);
@@ -171,7 +209,7 @@ export function MaterialRequestDialog({
         requiredBy: requiredBy || null,
         notes: notes || null,
         preferredVendorId: procurementPath === "simple_purchase" ? vendorId : null,
-        boqItemId: boqItem?.id || null,
+        boqItemId: boqItemId || boqItem?.id || null,
         items: validItems.map((it) => ({
           materialId: it.materialId,
           quantity: Number(it.quantity),

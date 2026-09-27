@@ -30,7 +30,6 @@ import {
   IconBuildingFactory,
   IconBox,
   IconCalendarStats,
-  IconGauge,
   IconCalculator,
   IconCash,
   IconArrowLeft,
@@ -146,10 +145,9 @@ const MODULE_ORDER = [
   "procurement",
   "site-inventory",
   "attendance",
-  "fuel-log",
   "boq",
   "phases-milestones",
-  "cost-control",
+  "accounts",
   "petty-cash",
   "media",
 ]
@@ -187,9 +185,8 @@ const MODULE_ICONS: Record<string, TablerIcon> = {
   procurement: IconBox,
   "site-inventory": IconBuildingFactory,
   attendance: IconCalendarStats,
-  "fuel-log": IconGauge,
   boq: IconCalculator,
-  "cost-control": IconCash,
+  accounts: IconCash,
   "petty-cash": IconCash,
 }
 
