@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { IconX } from "@tabler/icons-react";
 import { Button } from "@/components/ui/button";
 import { issueStockAction } from "./actions";
-import type { InventoryMaterial, StockItem, BoqMaterialLineOption } from "./types";
+import type { InventoryMaterial, StockItem, BoqWorkLineOption } from "./types";
 
 interface IssueStockDialogProps {
   open: boolean;
@@ -13,7 +13,7 @@ interface IssueStockDialogProps {
   projectId: string;
   materials: InventoryMaterial[];
   stockItems: StockItem[];
-  boqMaterialLines: BoqMaterialLineOption[];
+  boqWorkLines: BoqWorkLineOption[];
 }
 
 export function IssueStockDialog({
@@ -22,30 +22,36 @@ export function IssueStockDialog({
   projectId,
   materials,
   stockItems,
-  boqMaterialLines,
+  boqWorkLines,
 }: IssueStockDialogProps) {
   const router = useRouter();
+  const [boqItemId, setBoqItemId] = useState("");
   const [materialId, setMaterialId] = useState("");
   const [quantity, setQuantity] = useState("");
   const [purpose, setPurpose] = useState("");
-  const [boqItemId, setBoqItemId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
 
+  /* Work line first, then one of its materials. Without a work line the issue
+     is stock-only: any stocked material is allowed. */
+  const selectedWorkLine = boqWorkLines.find((l) => l.id === boqItemId) ?? null;
+
+  const selectedComponent = selectedWorkLine
+    ? (selectedWorkLine.materials.find((m) => m.materialId === materialId) ?? null)
+    : null;
+
   const selectedMaterial = materials.find((m) => m.id === materialId);
   const selectedStock = stockItems.find((item) => item.materialId === materialId);
   const available = selectedStock?.quantityOnHand ?? 0;
-  const unit = selectedMaterial?.unitOfMeasure ?? "—";
+  const unit = selectedComponent?.unit || selectedMaterial?.unitOfMeasure || "—";
   const qty = Number(quantity);
 
-  /* BOQ lines eligible for THIS material with remaining allowance left. */
-  const eligibleBoqLines = boqMaterialLines.filter(
-    (line) =>
-      line.materialId === materialId && line.remainingQuantity > 0
-  );
-  const selectedBoqLine = eligibleBoqLines.find((l) => l.id === boqItemId);
+  /* Remaining planned quantity on the work line for the chosen material. */
+  const remainingAllowance = selectedComponent
+    ? selectedComponent.remainingQuantity
+    : null;
 
   function validateQuantity(): string | null {
     if (!materialId || !quantity) return null;
@@ -53,20 +59,24 @@ export function IssueStockDialog({
     if (qty > available) {
       return `Cannot issue more than current stock (${available} ${unit} available).`;
     }
-    if (selectedBoqLine && qty > selectedBoqLine.remainingQuantity) {
-      return `This issue exceeds the ${selectedBoqLine.remainingQuantity} ${selectedBoqLine.unit} remaining on the linked BOQ line.`;
+    if (remainingAllowance !== null && qty > remainingAllowance) {
+      return `Only ${remainingAllowance} ${unit} remain planned for this material on the selected work line.`;
     }
     return null;
   }
 
   const canSubmit =
-    materialId !== "" && quantity !== "" && qty > 0 && qty <= available;
+    materialId !== "" &&
+    quantity !== "" &&
+    qty > 0 &&
+    qty <= available &&
+    (remainingAllowance === null || qty <= remainingAllowance);
 
   function reset() {
+    setBoqItemId("");
     setMaterialId("");
     setQuantity("");
     setPurpose("");
-    setBoqItemId("");
     setError(null);
   }
 
@@ -124,6 +134,47 @@ export function IssueStockDialog({
           )}
 
           <div>
+            <label className="mb-1 block text-sm font-medium">
+              Work line item{" "}
+              <span className="font-normal text-muted-foreground">
+                (optional)
+              </span>
+            </label>
+            {boqWorkLines.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-sm text-muted-foreground dark:border-zinc-700">
+                No work line in this project has material left to log. Add
+                required materials to a work line in the BOQ, then issue against
+                it here.
+              </p>
+            ) : (
+              <>
+                <select
+                  value={boqItemId}
+                  onChange={(e) => {
+                    setBoqItemId(e.target.value);
+                    setMaterialId("");
+                    setError(null);
+                  }}
+                  className="w-full rounded-lg border bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800"
+                >
+                  <option value="">— Stock only (do not affect BOQ) —</option>
+                  {boqWorkLines.map((line) => (
+                    <option key={line.id} value={line.id}>
+                      {line.itemNumber ? `IT${line.itemNumber} · ` : ""}
+                      {line.description}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {selectedWorkLine
+                    ? "Only the materials required by this work line can be logged against it."
+                    : "Pick a work line to log this issue on the BOQ, or leave it as stock only."}
+                </p>
+              </>
+            )}
+          </div>
+
+          <div>
             <label className="mb-1 block text-sm font-medium">Material</label>
             <select
               value={materialId}
@@ -133,13 +184,30 @@ export function IssueStockDialog({
               }}
               className="w-full rounded-lg border bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800"
             >
-              <option value="">Select material...</option>
-              {materials.map((material) => (
-                <option key={material.id} value={material.id}>
-                  {material.name} ({material.unitOfMeasure})
-                </option>
-              ))}
+              <option value="">
+                {selectedWorkLine
+                  ? "Select material required by this work line…"
+                  : "Select material..."}
+              </option>
+              {selectedWorkLine
+                ? selectedWorkLine.materials.map((m) => (
+                    <option key={m.materialId} value={m.materialId}>
+                      {m.materialName} — {m.remainingQuantity} {m.unit} left
+                      {m.stockOnHand <= 0 ? " · no stock on site" : ""}
+                    </option>
+                  ))
+                : materials.map((material) => (
+                    <option key={material.id} value={material.id}>
+                      {material.name} ({material.unitOfMeasure})
+                    </option>
+                  ))}
             </select>
+            {selectedComponent && selectedComponent.stockOnHand <= 0 && (
+              <p className="mt-1 text-xs text-amber-600">
+                No stock of {selectedComponent.materialName} on site — receive
+                it before issuing.
+              </p>
+            )}
           </div>
 
           <div>
@@ -159,42 +227,9 @@ export function IssueStockDialog({
             {selectedStock && (
               <p className="mt-1 text-xs text-muted-foreground">
                 {available} {unit} in stock
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-medium">
-              Apply to BOQ line <span className="font-normal text-muted-foreground">(optional)</span>
-            </label>
-            {materialId && eligibleBoqLines.length > 0 ? (
-              <>
-                <select
-                  value={boqItemId}
-                  onChange={(e) => {
-                    setBoqItemId(e.target.value);
-                    setError(null);
-                  }}
-                  className="w-full rounded-lg border bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-800"
-                >
-                  <option value="">— Stock only (do not affect BOQ) —</option>
-                  {eligibleBoqLines.map((line) => (
-                    <option key={line.id} value={line.id}>
-                      Material used · {line.description} — {line.remainingQuantity}{" "}
-                      {line.unit} remaining
-                    </option>
-                  ))}
-                </select>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Choosing a line logs this issue as material used on the BOQ
-                  (progress updates in lock-step with the stock-out).
-                </p>
-              </>
-            ) : (
-              <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2 text-sm text-muted-foreground dark:border-zinc-700">
-                {materialId
-                  ? "No BOQ 'Material used' line with remaining allowance exists for this material."
-                  : "Select a material first to see eligible BOQ lines."}
+                {remainingAllowance !== null && (
+                  <> · {remainingAllowance} {unit} left to log on this work line</>
+                )}
               </p>
             )}
           </div>
