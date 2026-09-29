@@ -1234,8 +1234,10 @@ function SectionCard({
                           )}
 
                           {/* Request — opens the embedded Procurement
-                              material-request dialog for this item (§8). */}
-                          {!isWork && (
+                              material-request dialog for this item (§8).
+                              Material items always; work items only when
+                              material progress tracking is enabled. */}
+                          {(!isWork || cfgRow?.material_enabled) && (
                             <button
                               type="button"
                               onClick={() => onRequest(item)}
