@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { IconLoader2, IconGauge } from "@tabler/icons-react";
+import { IconLoader2, IconGauge, IconChevronRight } from "@tabler/icons-react";
 import type {
   BoqItem,
   BoqItemProgressConfig,
@@ -193,6 +193,9 @@ function MaterialTrackerCard({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /* "Used for this item" history is collapsed by default — it is supporting
+     detail, not something to read on every tracker open. */
+  const [showIssues, setShowIssues] = useState(false);
 
   /* Per-material issued totals ('issued' inventory movements against this
      BOQ item, i.e. the ledger rows material usage logging creates). */
@@ -207,10 +210,10 @@ function MaterialTrackerCard({
 
   /* BOM mode (20261002000000): each component material carries a required
      quantity. Progress = summed logged ÷ total required across components;
-     logging is locked to those component materials. Legacy: the single linked
-     material line, or the free-choice stock dropdown. */
+     logging is locked to those component materials. When a line has no BOM
+     yet, the free-choice stock dropdown is used with the work line's own
+     agreed quantity as the target. */
   const hasComponents = comps.length > 0;
-  const linked = item.linked_material_item ?? null;
   const componentRequiredTotal = comps.reduce(
     (s, c) => s + Number(c.required_quantity || 0),
     0
@@ -221,23 +224,15 @@ function MaterialTrackerCard({
   );
   const effectiveMaterialId = hasComponents
     ? materialId || comps[0]?.material_id || ""
-    : linked
-      ? linked.material_id
-      : materialId || inventoryMaterials[0]?.id || "";
+    : materialId || inventoryMaterials[0]?.id || "";
   const selectedComponent = effectiveMaterialId
     ? comps.find((c) => c.material_id === effectiveMaterialId) ?? null
     : null;
 
-  const materialMeasured = hasComponents
-    ? componentLoggedTotal
-    : linked
-      ? linked.measured_quantity
-      : measured;
+  const materialMeasured = hasComponents ? componentLoggedTotal : measured;
   const materialAgreed = hasComponents
     ? componentRequiredTotal
-    : linked
-      ? linked.agreed_quantity
-      : item.agreed_quantity;
+    : item.agreed_quantity;
   const pct = materialAgreed > 0 ? (materialMeasured / materialAgreed) * 100 : 0;
   const remaining = Math.max(0, materialAgreed - materialMeasured);
 
@@ -250,7 +245,7 @@ function MaterialTrackerCard({
   const validQty = !isNaN(qty) && qty > 0;
   const beyondStock = selectedStock != null && validQty && qty > selectedStock;
   const qtyUnit =
-    selectedComponent?.unit_of_measure ?? linked?.unit ?? item.unit ?? "unit";
+    selectedComponent?.unit_of_measure ?? item.unit ?? "unit";
 
   async function handleSubmit() {
     if (!validQty || !effectiveMaterialId || beyondStock) return;
@@ -282,9 +277,7 @@ function MaterialTrackerCard({
       requirement={
         hasComponents
           ? `${num(materialMeasured)} of ${num(materialAgreed)} units logged across ${comps.length} materials`
-          : linked
-            ? `${num(materialMeasured)} of ${num(materialAgreed)} ${linked.unit || "units"} logged of planned material`
-            : `${num(remaining)} of ${num(item.agreed_quantity)} ${item.unit || "units"} remaining`
+          : `${num(remaining)} of ${num(item.agreed_quantity)} ${item.unit || "units"} remaining`
       }
     >
       {enabled && (
@@ -335,22 +328,6 @@ function MaterialTrackerCard({
                   ))}
                 </select>
               </label>
-            </div>
-          ) : linked ? (
-            <div className="rounded-lg border border-dashed border-slate-300 px-2 py-1.5 text-xs dark:border-zinc-700">
-              <p className="font-medium">
-                {linked.material_name ?? "Material"}
-                <span className="ml-1 text-muted-foreground">
-                  ({linked.unit})
-                </span>
-              </p>
-              <p className="mt-0.5 text-muted-foreground">
-                Linked from this work item — planned {num(materialAgreed)}{" "}
-                {linked.unit}
-                {hasAnyStock
-                  ? `, ${num(selectedStock ?? 0)} available on site`
-                  : ", no stock on site yet"}
-              </p>
             </div>
           ) : (
             <label className="block">
@@ -422,35 +399,50 @@ function MaterialTrackerCard({
 
           {issues.length > 0 && (
             <div>
-              <p className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">
+              <button
+                type="button"
+                onClick={() => setShowIssues((v) => !v)}
+                aria-expanded={showIssues}
+                className="flex w-full items-center gap-1.5 text-left text-[11px] uppercase tracking-wide text-muted-foreground transition hover:text-foreground"
+              >
+                <IconChevronRight
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    showIssues ? "rotate-90" : ""
+                  }`}
+                />
                 Used for this item
-              </p>
-              <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
-                {issues.slice(0, 6).map((issue) => (
-                  <li
-                    key={issue.id}
-                    className="flex items-center justify-between gap-2 py-1.5 text-xs"
-                  >
-                    <div>
-                      <span className="font-medium">
-                        {issue.material_name ?? "Material"}
-                      </span>{" "}
-                      <span className="tabular-nums">
-                        × {num(issue.quantity)}{" "}
-                        {issue.unit_of_measure ?? ""}
-                      </span>
-                      <span className="ml-1 text-muted-foreground">
-                        · {fmtDate(issue.created_at)}
-                      </span>
-                      {issue.notes && (
-                        <span className="block text-muted-foreground">
-                          {issue.notes}
+                <span className="normal-case tracking-normal">
+                  ({issues.length})
+                </span>
+              </button>
+              {showIssues && (
+                <ul className="mt-1 divide-y divide-slate-100 pl-5 dark:divide-zinc-800">
+                  {issues.slice(0, 6).map((issue) => (
+                    <li
+                      key={issue.id}
+                      className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                    >
+                      <div>
+                        <span className="font-medium">
+                          {issue.material_name ?? "Material"}
+                        </span>{" "}
+                        <span className="tabular-nums">
+                          × {num(issue.quantity)}{" "}
+                          {issue.unit_of_measure ?? ""}
                         </span>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                        <span className="ml-1 text-muted-foreground">
+                          · {fmtDate(issue.created_at)}
+                        </span>
+                        {issue.notes && (
+                          <span className="block text-muted-foreground">
+                            {issue.notes}
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
         </>
@@ -506,7 +498,7 @@ function LabourTrackerCard({
               </span>
             </p>
           )}
-          {logs.length > 0 ? (
+          {logs.length > 0 && (
             <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-zinc-800">
               <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_minmax(0,1.5fr)] items-center gap-2 bg-slate-50 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground dark:bg-zinc-900">
                 <span>Date</span>
@@ -535,10 +527,6 @@ function LabourTrackerCard({
                 ))}
               </ul>
             </div>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">
-              No labour headcount logged.
-            </p>
           )}
         </>
       )}
@@ -563,20 +551,16 @@ function EquipmentTrackerCard({
         <>
           {plan.length > 0 ? (
             <div className="overflow-hidden rounded-lg border border-slate-200 dark:border-zinc-800">
-              <div className="grid grid-cols-[minmax(0,1fr)_3.5rem] items-center gap-2 bg-slate-50 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground dark:bg-zinc-900">
+              <div className="grid grid-cols-[minmax(0,1fr)] items-center gap-2 bg-slate-50 px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground dark:bg-zinc-900">
                 <span>Equipment</span>
-                <span className="text-right">Usage</span>
               </div>
               <ul className="divide-y divide-slate-100 dark:divide-zinc-800">
                 {plan.map((p) => (
                   <li
                     key={p.id}
-                    className="grid grid-cols-[minmax(0,1fr)_3.5rem] items-center gap-2 px-2 py-1.5 text-xs"
+                    className="grid grid-cols-[minmax(0,1fr)] items-center gap-2 px-2 py-1.5 text-xs"
                   >
                     <span className="truncate font-medium">{p.equipment_name}</span>
-                    <span className="text-right tabular-nums text-muted-foreground">
-                      {num(Number(p.planned_usage))}
-                    </span>
                   </li>
                 ))}
               </ul>

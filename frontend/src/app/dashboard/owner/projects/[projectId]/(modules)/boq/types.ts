@@ -1,9 +1,10 @@
-export type BoqItemType = "work" | "material";
-export type BoqItemKind =
-  | "work"
-  | "labour"
-  | "equipment_hire"
-  | "material";
+export type BoqItemType = "work";
+/* 'work' is the only kind left. 'labour' and 'equipment_hire' were retired in
+   20261013000000, then the standalone 'material' kind in 20261014000000.
+   Note this is NOT the Material PROGRESS TRACKER, which is configured per work
+   line (boq_item_progress_config.material_enabled) and reads its usage from the
+   work line's BOM plus the stock ledger. */
+export type BoqItemKind = "work";
 
 export interface BoqSection {
   id: string;
@@ -49,26 +50,13 @@ export interface BoqItem {
   agreed_quantity: number;
   rate: number;
   kind: BoqItemKind;
-  item_type: BoqItemType;
-  material_id: string | null;
-  material_item_id: string | null;
   phase_id: string | null;
   agreed_amount: number;
   created_at: string;
   updated_at: string;
   section?: BoqSection | null;
-  material?: BoqMaterial | null;
   current_progress?: BoqItemProgress | null;
   linked_mr_count?: number;
-  linked_material_item?: {
-    id: string;
-    material_id: string | null;
-    description: string;
-    unit: string;
-    agreed_quantity: number;
-    measured_quantity: number;
-    material_name: string | null;
-  } | null;
 }
 
 export interface BoqEquipmentPlan {
@@ -154,7 +142,6 @@ export interface BoqMeasurementLog {
     unit: string;
     agreed_quantity: number;
     rate: number;
-    item_type: BoqItemType;
   } | null;
   profile?: {
     id: string;
@@ -189,57 +176,12 @@ export interface BoqDashboardData {
   estimate: EstimateReference | null;
   currentUserId: string;
   isOwner: boolean;
-  captures: BoqMaterialCapture[];
-}
-
-export interface BoqCaptureCandidate {
-  id: string;
-  itemNumber: number;
-  description: string | null;
-  unit: string | null;
-  remainingAllowed: number;
-}
-
-export interface BoqCaptureApplication {
-  id: string;
-  quantity: number;
-  appliedAt: string;
-  measurementLogId: string;
-  inventoryTransactionId: string | null;
-  boq_item: {
-    id: string;
-    item_number: number;
-    name: string | null;
-    description: string | null;
-    unit: string;
-  } | null;
-}
-
-export interface BoqMaterialCapture {
-  id: string;
-  inventoryTransactionId: string;
-  materialId: string;
-  materialName: string;
-  unit: string;
-  quantity: number;
-  status: "pending" | "applied" | "skipped";
-  source: "manual" | "grn";
-  referenceNumber: string | null;
-  supplierName: string | null;
-  transactionNumber: string | null;
-  createdAt: string;
-  appliedQuantity: number;
-  pendingQuantity: number;
-  candidates: BoqCaptureCandidate[];
-  applications: BoqCaptureApplication[];
 }
 
 export interface SectionSummary {
   section: BoqSection;
   items: BoqItem[];
   itemCount: number;
-  workCount: number;
-  materialCount: number;
   agreedQty: number;
   measuredQty: number;
   progressPct: number;

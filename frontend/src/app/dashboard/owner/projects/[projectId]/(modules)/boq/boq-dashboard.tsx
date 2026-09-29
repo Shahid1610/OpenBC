@@ -7,20 +7,17 @@ import {
   IconChevronRight,
   IconPlus,
   IconTag,
-  IconPackage,
   IconEdit,
   IconTrash,
   IconHistory,
   IconGauge,
   IconBulb,
   IconLoader2,
-  IconLink,
 } from "@tabler/icons-react";
 import type {
   BoqDashboardData,
   BoqItem,
   BoqMeasurementLog,
-  BoqItemType,
   BoqItemProgressConfig,
   BoqLabourLog,
   BoqEquipmentPlan,
@@ -112,37 +109,6 @@ function formatLogTime(iso: string): string {
   })}`;
 }
 
-function kindLabel(kind: string): string {
-  const map: Record<string, string> = {
-    work: "Work",
-    labour: "Labour",
-    equipment_hire: "Equipment hire",
-    material: "Material",
-  };
-  return map[kind] ?? kind;
-}
-
-function kindPillColor(kind: string): string {
-  switch (kind) {
-    case "work":
-      return "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400";
-    case "labour":
-      return "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400";
-    case "equipment_hire":
-      return "bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-400";
-    case "material":
-      return "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-400";
-    default:
-      return "bg-slate-100 text-slate-700";
-  }
-}
-
-function progressColor(itemType: BoqItemType): string {
-  return itemType === "material"
-    ? "bg-amber-500"
-    : "bg-blue-500";
-}
-
 /* ------------------------------------------------------------------ */
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
@@ -192,16 +158,12 @@ export function BoqDashboard({
       const secItems = itemsBySection.get(section.id) ?? [];
       let agreedQty = 0;
       let measuredQty = 0;
-      let workCount = 0;
-      let materialCount = 0;
 
       for (const item of secItems) {
         agreedQty += item.agreed_quantity;
         const prog = progressMap[item.id];
         const measured = prog ? prog.measured_quantity : 0;
         measuredQty += measured;
-        if (item.item_type === "work") workCount++;
-        else materialCount++;
       }
 
       const progressPct =
@@ -213,8 +175,6 @@ export function BoqDashboard({
         section,
         items: secItems,
         itemCount: secItems.length,
-        workCount,
-        materialCount,
         agreedQty,
         measuredQty,
         progressPct,
@@ -228,21 +188,14 @@ export function BoqDashboard({
     let totalMeasured = 0;
     let workAgreed = 0;
     let workMeasured = 0;
-    let materialAgreed = 0;
-    let materialMeasured = 0;
 
     for (const item of items) {
       totalAgreed += item.agreed_quantity;
       const prog = progressMap[item.id];
       const measured = prog ? prog.measured_quantity : 0;
       totalMeasured += measured;
-      if (item.item_type === "work") {
-        workAgreed += item.agreed_quantity;
-        workMeasured += measured;
-      } else {
-        materialAgreed += item.agreed_quantity;
-        materialMeasured += measured;
-      }
+      workAgreed += item.agreed_quantity;
+      workMeasured += measured;
     }
 
     const overallPct =
@@ -253,15 +206,10 @@ export function BoqDashboard({
       workAgreed > 0
         ? Math.round((workMeasured / workAgreed) * 1000) / 10
         : 0;
-    const materialPct =
-      materialAgreed > 0
-        ? Math.round((materialMeasured / materialAgreed) * 1000) / 10
-        : 0;
-
+    /* Every BOQ line is a work line, so work == total. */
     return {
       overallPct,
       workPct,
-      materialPct,
       totalAgreed,
       totalMeasured,
     };
@@ -461,19 +409,16 @@ export function BoqDashboard({
         {/* Info Banner */}
         <div className="mb-5 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50/60 px-5 py-3 dark:border-blue-900/30 dark:bg-blue-900/10">
           <IconBulb className="mt-0.5 h-4 w-4 flex-shrink-0 text-blue-500" />
-          <p className="text-sm text-muted-foreground">
-            Every line item is one of two kinds:{" "}
-            <span className="font-medium text-foreground">
-              <IconTag className="mr-1 inline h-3.5 w-3.5 text-blue-500" />
-              Work
-            </span>{" "}
-            — logged as measured done, fills towards 100% ·{" "}
-            <span className="font-medium text-foreground">
-              <IconPackage className="mr-1 inline h-3.5 w-3.5 text-amber-500" />
-              Material
-            </span>{" "}
-            — logged as qty used, shows used vs remaining
-          </p>
+                          <p className="text-sm text-muted-foreground">
+                            Every line item is{" "}
+                            <span className="font-medium text-foreground">
+                              <IconTag className="mr-1 inline h-3.5 w-3.5 text-blue-500" />
+                              Work
+                            </span>{" "}
+                            — logged as measured done, filling towards 100%.
+                            Planned materials for a line live in its BOM and
+                            are tracked on the work line itself.
+                          </p>
         </div>
 
         {/* Overall Progress Card */}
@@ -505,12 +450,6 @@ export function BoqDashboard({
               label="Work done"
               value={`${overallStats.workPct}%`}
               color="text-blue-600 dark:text-blue-400"
-            />
-            <StatPill
-              icon={<IconPackage className="h-3.5 w-3.5" />}
-              label="Material used"
-              value={`${overallStats.materialPct}%`}
-              color="text-amber-600 dark:text-amber-400"
             />
             <StatPill
               icon={null}
@@ -678,19 +617,9 @@ export function BoqDashboard({
                               : "—"}
                           </td>
                           <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${
-                                log.boq_item?.item_type === "work"
-                                  ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400"
-                                  : "bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-400"
-                              }`}
-                            >
-                              {log.boq_item?.item_type === "work" ? (
-                                <IconTag className="h-3 w-3" />
-                              ) : (
-                                <IconPackage className="h-3 w-3" />
-                              )}
-                              {log.boq_item?.item_type === "work" ? "Measure" : "Log Use"}
+                            <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/40 dark:text-blue-400">
+                              <IconTag className="h-3 w-3" />
+                              Measure
                             </span>
                           </td>
                           <td className="px-4 py-3 font-medium tabular-nums">
@@ -1015,7 +944,7 @@ function SectionCard({
             {ss.itemCount} items
           </span>
           <span className="text-xs text-muted-foreground">
-            {ss.workCount} work · {ss.materialCount} material
+            {ss.itemCount} work {ss.itemCount === 1 ? "item" : "items"}
           </span>
         </button>
         <div className="flex items-center gap-3">
@@ -1116,7 +1045,6 @@ function SectionCard({
                     item.agreed_quantity > 0
                       ? Math.round((measured / item.agreed_quantity) * 1000) / 10
                       : 0;
-                  const isWork = item.item_type === "work";
                   const cfgRow = progressConfigs[item.id];
                   const trackersConfigured =
                     !!cfgRow &&
@@ -1139,17 +1067,6 @@ function SectionCard({
                       <td className="px-2 py-3">
                         <span className="font-medium">{item.name ?? item.description ?? "—"}</span>
                         <div className="mt-0.5 flex items-center gap-1.5">
-                          <span
-                            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${kindPillColor(item.kind)}`}
-                          >
-                            {kindLabel(item.kind)}
-                          </span>
-                          {item.linked_material_item && (
-                            <span className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/20 dark:text-blue-400">
-                              <IconLink className="h-3 w-3" />
-                              Material linked
-                            </span>
-                          )}
                           <span className="text-[11px] text-muted-foreground">
                             {item.unit}
                           </span>
@@ -1160,24 +1077,18 @@ function SectionCard({
                       </td>
                       <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
                         <span className="inline-flex items-center gap-1">
-                          {isWork ? (
-                            <IconTag className="h-3 w-3 text-blue-500" />
-                          ) : (
-                            <IconPackage className="h-3 w-3 text-amber-500" />
-                          )}
+                          <IconTag className="h-3 w-3 text-blue-500" />
                           {fmtQty(measured)}
                         </span>
                       </td>
                       <td className="whitespace-nowrap px-2 py-3 text-right tabular-nums">
-                        {isWork
-                          ? fmtQty(left)
-                          : `${fmtQty(left)} left`}
+                        {fmtQty(left)}
                       </td>
                       <td className="px-2 py-3">
                         <div className="flex items-center gap-2">
                           <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-100 dark:bg-zinc-800">
                             <div
-                              className={`h-full rounded-full ${progressColor(item.item_type)}`}
+                              className="h-full rounded-full bg-blue-500"
                               style={{ width: `${Math.min(pct, 100)}%` }}
                             />
                           </div>
@@ -1186,18 +1097,14 @@ function SectionCard({
                       </td>
                       <td className="px-2 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          {/* Measure / Log Use */}
+                          {/* Measure */}
                           <button
                             type="button"
                             onClick={() => onMeasure(item)}
                             className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700 transition hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400"
                           >
-                            {isWork ? (
-                              <IconTag className="h-3 w-3" />
-                            ) : (
-                              <IconPackage className="h-3 w-3" />
-                            )}
-                            {isWork ? "Measure" : "Log Use"}
+                            <IconTag className="h-3 w-3" />
+                            Measure
                           </button>
 
                           {/* History — toggles the inline §6c history row */}
@@ -1235,9 +1142,9 @@ function SectionCard({
 
                           {/* Request — opens the embedded Procurement
                               material-request dialog for this item (§8).
-                              Material items always; work items only when
-                              material progress tracking is enabled. */}
-                          {(!isWork || cfgRow?.material_enabled) && (
+                              Work items only when material progress tracking
+                              is enabled on the line. */}
+                          {cfgRow?.material_enabled && (
                             <button
                               type="button"
                               onClick={() => onRequest(item)}

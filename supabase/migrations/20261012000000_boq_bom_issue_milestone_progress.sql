@@ -17,13 +17,20 @@
 --    line when present, otherwise the work line's own measurement logs.
 --
 -- 2. process_inventory_movement:
---      * an 'issued' movement may not exceed a BOM component's remaining
---        planned quantity (required_quantity - already issued). The cap is
---        enforced in the database, not just the UI.
 --      * an 'issued' movement that names a work line always refreshes that
 --        work line's milestone, so Schedule & Progress moves in lock-step with
 --        stock. Previously this only happened for the legacy linked material
 --        line, so BOM work lines never advanced.
+--      * an 'issued' movement that names a work line with a BOM must name one of
+--        that line's component materials. This is a membership guard, not a
+--        quantity guard, so it is safe for both callers.
+--
+-- 3. process_inventory_movement does NOT gain a BOM over-issue cap. The two
+--    callers intentionally differ: Inventory -> Issue Stock caps the issue at
+--    the remaining planned quantity (enforced in issueStockAction), while BOQ
+--    -> Progress trackers "Log material usage" stays uncapped, because
+--    consuming more than planned is legitimate and must be recordable. See the
+--    inline note in the function body.
 --
 -- The legacy linked-material-line branch is untouched: a linked line still
 -- receives its "Inventory issue (<txn>)" measurement log.
@@ -141,7 +148,6 @@ DECLARE
   v_user_id                uuid := auth.uid();
   v_linked_material_item   uuid;
   v_linked_material_id     uuid;
-  v_component_remaining    numeric;
 BEGIN
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'Authentication required.';
@@ -223,6 +229,24 @@ BEGIN
       RAISE EXCEPTION 'Material tracking is not enabled for this work item.';
     END IF;
 
+    -- BOM membership. When the work line HAS a BOM, the material must be one of
+    -- its components — otherwise a stray caller could attach any stocked material
+    -- to the line, polluting the ledger without contributing to the BOM totals
+    -- the milestone is derived from. When the line has NO BOM yet, the progress
+    -- tracker falls back to a free choice of project stock, so anything stocked
+    -- is allowed. This is a membership check, deliberately NOT a quantity cap:
+    -- logging more than required stays legal (see the note further down).
+    IF EXISTS (
+      SELECT 1 FROM public.boq_item_materials c
+      WHERE c.boq_item_id = p_boq_item_id
+    ) AND NOT EXISTS (
+      SELECT 1 FROM public.boq_item_materials c
+      WHERE c.boq_item_id = p_boq_item_id
+        AND c.material_id = p_material_id
+    ) THEN
+      RAISE EXCEPTION 'Material % is not a required material of this work line.', p_material_id;
+    END IF;
+
     -- Linked material line (if any) and the catalog material it consumes.
     SELECT b.material_item_id, ml.material_id
     INTO v_linked_material_item, v_linked_material_id
@@ -231,29 +255,23 @@ BEGIN
     WHERE b.id = p_boq_item_id;
   END IF;
 
-  -- BOM over-issue cap. An 'issued' movement against a work line may not
-  -- exceed that component's remaining planned quantity. Checked before any
-  -- write, so a rejected issue leaves stock untouched. Materials that are not
-  -- a component of the work line are unrestricted here (stock still applies).
-  IF p_transaction_type = 'issued' AND p_boq_item_id IS NOT NULL THEN
-    SELECT c.required_quantity - coalesce((
-             SELECT sum(t.quantity)
-               FROM public.inventory_transactions t
-              WHERE t.boq_item_id = p_boq_item_id
-                AND t.material_id = c.material_id
-                AND t.transaction_type = 'issued'
-           ), 0)
-      INTO v_component_remaining
-      FROM public.boq_item_materials c
-     WHERE c.boq_item_id = p_boq_item_id
-       AND c.material_id = p_material_id;
-
-    IF FOUND AND v_component_remaining < p_quantity THEN
-      RAISE EXCEPTION
-        'Exceeds the remaining planned quantity for this material on the work line: % remaining, % requested',
-        v_component_remaining, p_quantity;
-    END IF;
-  END IF;
+  -- No BOM over-issue cap here, on purpose. Two entry points call this
+  -- function and they deliberately differ:
+  --   * Inventory -> Issue Stock caps an issue at the work line's remaining
+  --     planned quantity, enforced in issueStockAction (Inventory actions.ts),
+  --     which also re-checks BOM membership.
+  --   * BOQ -> Progress trackers "Log material usage" is the sanctioned way to
+  --     record actual over-consumption, so it must NOT be capped. Consuming
+  --     more than planned is real and must be recordable.
+  -- Making the cap database-wide would break the second path, so the guard
+  -- lives in the Inventory caller.
+  --
+  -- What IS enforced here, for every caller, atomically:
+  --   * the BOQ item is a material-tracked work line in this project,
+  --   * the material is one of that line's BOM components (when it has a BOM),
+  --   * stock on hand covers the issue.
+  -- The site_inventory row is locked FOR UPDATE below, so two concurrent issues
+  -- of the same material are serialised and cannot both pass the stock check.
 
   SELECT quantity_on_hand INTO v_current_stock
   FROM public.site_inventory

@@ -2,19 +2,16 @@
 
 import { useState, useEffect } from "react";
 import { IconX, IconPlus } from "@tabler/icons-react";
-import type { BoqItem, BoqItemType, BoqItemKind, BoqMaterial, BoqSection, BoqItemMaterial, BoqItemProgressConfig } from "./types";
+import type { BoqItem, BoqItemKind, BoqMaterial, BoqSection, BoqItemMaterial, BoqItemProgressConfig } from "./types";
 import { createBoqItem, updateBoqItem } from "./actions";
 import type { ProgressConfigInput } from "./actions";
 
-const WORK_KINDS: { value: BoqItemKind; label: string }[] = [
-  { value: "work", label: "Work" },
-  { value: "labour", label: "Labour" },
-  { value: "equipment_hire", label: "Equipment hire" },
-];
-
-/* 'work' is the default selectable kind — it is the only kind that gets a
-   progress-tracker configuration (seeded with Material @ 100% on insert). */
-const DEFAULT_WORK_KIND: BoqItemKind = WORK_KINDS[0].value;
+/* 'work' is the only selectable work-line kind, so there is no kind selector
+   any more. The standalone 'labour' and 'equipment_hire' cost-line kinds were
+   retired in 20261013000000: existing lines were deleted and the enum values
+   were left in place. Unrelated to the Labour progress tracker, which is still
+   configured per work line below. */
+const WORK_KIND: BoqItemKind = "work";
 
 interface BoqItemDialogProps {
   open: boolean;
@@ -51,15 +48,13 @@ export function BoqItemDialog({
   initialEquipmentPlan,
   onSuccess,
 }: BoqItemDialogProps) {
-  /* Type is fixed: every line item is a Work-done item. Only legacy Material
-     rows (item_type = 'material' on the backing row) keep their type when an
-     existing item is being edited. */
-  const itemType: BoqItemType = item?.item_type ?? "work";
-  const [kind, setKind] = useState<BoqItemKind>(
-    item?.kind ?? DEFAULT_WORK_KIND
-  );
+  /* Kind is fixed at 'work'. The standalone 'labour' and 'equipment_hire'
+     cost-line kinds were retired in 20261013000000 and the 'material' kind in
+     20261014000000, and nothing can create them any more — material usage
+     moved to a work line's BOM plus the stock ledger. Sending the constant
+     means editing a legacy row can never write a retired kind back. */
+  const kind: BoqItemKind = WORK_KIND;
   const [selectedSectionId, setSelectedSectionId] = useState(sectionId);
-  const [materialId, setMaterialId] = useState(item?.material_id ?? "");
   const [name, setName] = useState(item?.name ?? "");
   const [note, setNote] = useState(item?.note ?? "");
   const [unit, setUnit] = useState(item?.unit ?? "");
@@ -83,9 +78,7 @@ export function BoqItemDialog({
 
   useEffect(() => {
     if (open) {
-      setKind(item?.kind ?? DEFAULT_WORK_KIND);
       setSelectedSectionId(sectionId);
-      setMaterialId(item?.material_id ?? "");
       setName(item?.name ?? "");
       setNote(item?.note ?? "");
       setUnit(item?.unit ?? "");
@@ -110,25 +103,7 @@ export function BoqItemDialog({
     }
   }, [open, item, sectionId, progressConfig, initialEquipmentPlan]);
 
-  /* Reset kind when item_type changes — material items always have
-     kind = 'material' ('consumable' was removed from the backing enum,
-     so there is nothing to choose between for material rows). */
-  useEffect(() => {
-    if (itemType === "material") {
-      setKind("material");
-    } else if (!WORK_KINDS.some((k) => k.value === kind)) {
-      setKind(DEFAULT_WORK_KIND);
-    }
-  }, [itemType, kind]);
   if (!open) return null;
-
-  function pickMaterial(id: string) {
-    setMaterialId(id);
-    const mat = linkableMaterials.find((m) => m.id === id);
-    if (mat?.unit_of_measure?.trim()) {
-      setUnit(mat.unit_of_measure.trim());
-    }
-  }
 
   async function handleSubmit() {
     const finalUnit = unit.trim();
@@ -148,18 +123,16 @@ export function BoqItemDialog({
         equipment_name: name.trim(),
         planned_usage: 0,
       }));
-    const trackerConfig: ProgressConfigInput | undefined =
-      kind === "work"
-        ? {
-            material_enabled: matEnabled,
-            labour_enabled: labEnabled,
-            labour_planned_target: labEnabled
-              ? parseFloat(labTarget) || null
-              : null,
-            equipment_enabled: eqEnabled,
-            equipment_plan: eqEnabled ? equipmentPlanRows : null,
-          }
-        : undefined;
+    /* Every line is a work line, so it always carries a tracker config. */
+    const trackerConfig: ProgressConfigInput = {
+      material_enabled: matEnabled,
+      labour_enabled: labEnabled,
+      labour_planned_target: labEnabled
+        ? parseFloat(labTarget) || null
+        : null,
+      equipment_enabled: eqEnabled,
+      equipment_plan: eqEnabled ? equipmentPlanRows : null,
+    };
 
     if (trackerConfig) {
       if (trackerConfig.labour_enabled &&
@@ -200,13 +173,10 @@ export function BoqItemDialog({
       }
       seenMaterials.add(r.material_id);
     }
-    const itemMaterials =
-      itemType === "work" && kind === "work"
-        ? bomRows.map((r) => ({
-            material_id: r.material_id,
-            required_quantity: r.quantity,
-          }))
-        : null;
+    const itemMaterials = bomRows.map((r) => ({
+      material_id: r.material_id,
+      required_quantity: r.quantity,
+    }));
 
     setSaving(true);
     setError(null);
@@ -217,11 +187,9 @@ export function BoqItemDialog({
       note: note.trim() || null,
       unit: finalUnit || null,
       agreed_quantity: agreedQty,
-      item_type: itemType,
       kind,
-      material_id: materialId || null,
       ...(trackerConfig ? { progressConfig: trackerConfig } : {}),
-      ...(itemMaterials ? { itemMaterials } : {}),
+      ...(itemMaterials.length > 0 ? { itemMaterials } : {}),
     };
 
     const result =
@@ -263,20 +231,11 @@ export function BoqItemDialog({
         </div>
 
         <div className="px-6 py-5">
-          {/* Line item type — static: all line items are Work done. Legacy
-              Material rows keep their type when edited. */}
+          {/* Every line item is work done. Materials it consumes are listed in
+              the BOM below and logged against this work line. */}
           <p className="mb-5 text-xs text-muted-foreground">
-            {mode === "edit" && itemType === "material" ? (
-              <>
-                Material line item — materials used are recorded through an
-                inventory movement linked to a work line item.
-              </>
-            ) : (
-              <>
-                Line item is a work-done item — materials used for it are logged
-                from the item&apos;s progress trackers (linked to the work item).
-              </>
-            )}
+            Line item is a work-done item — materials used for it are logged from
+            the item&apos;s progress trackers (linked to the work item).
           </p>
 
           {/* Section — editable when moving an existing item between sections */}
@@ -302,32 +261,6 @@ export function BoqItemDialog({
             </div>
           )}
 
-          {/* Kind selector — only when EDITING an item, so legacy Labour /
-              Equipment-hire rows stay changeable. New line items are always
-              kind=work (they are the only kind that carries a progress-tracker
-              config, seeded on insert). */}
-          {mode === "edit" && itemType === "work" && (
-            <>
-              <label className="mb-2 block text-sm font-medium">Kind</label>
-              <div className="mb-5 flex gap-2">
-                {WORK_KINDS.map((k) => (
-                  <button
-                    key={k.value}
-                    type="button"
-                    onClick={() => setKind(k.value)}
-                    className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-                      kind === k.value
-                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400"
-                        : "bg-slate-100 text-muted-foreground hover:bg-slate-200 dark:bg-zinc-800 dark:hover:bg-zinc-700"
-                    }`}
-                  >
-                    {k.label}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-
           {/* Name */}
           <div className="mb-4">
             <label className="mb-1.5 block text-sm font-medium">Name</label>
@@ -336,7 +269,7 @@ export function BoqItemDialog({
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-              placeholder={itemType === "material" ? "e.g. Cement bags" : "e.g. Excavation"}
+              placeholder="e.g. Excavation"
             />
           </div>
 
@@ -348,58 +281,16 @@ export function BoqItemDialog({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               className="w-full resize-none rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-              placeholder={itemType === "material" ? "Optional note about this material line." : "Optional note about this work item."}
+              placeholder="Optional note about this work item."
             />
           </div>
-
-          {/* Material link — only for Material items. Links this BOQ line to an
-              inventory material so stock deliveries (Inventory -> BOQ) can be
-              applied to it. Limited to materials that exist in this project's
-              site inventory. Optional: a line without a link is free-text only. */}
-          {itemType === "material" && (
-            <div className="mb-4">
-              <label className="mb-1.5 block text-sm font-medium">
-                Link inventory material
-              </label>
-              {linkableMaterials.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-sm text-muted-foreground dark:border-zinc-700">
-                  No materials in this project&apos;s inventory yet — log stock
-                  from the Inventory module first.
-                </p>
-              ) : (
-                <>
-                  <select
-                    value={materialId}
-                    onChange={(e) => pickMaterial(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800"
-                  >
-                    <option value="">— No link (free text) —</option>
-                    {linkableMaterials.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name}
-                        {m.item_code ? ` • ${m.item_code}` : ""}
-                        {m.unit_of_measure ? ` (${m.unit_of_measure})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    Link the material so a stock delivery can be applied to this
-                    line from the BOQ dashboard.
-                  </p>
-                </>
-              )}
-            </div>
-          )}
 
           {/* Required materials (BOM) — this work item consumes multiple inventory
               materials, each with a required quantity. The Material tracker
               logs usage per listed material (from project stock) and reports
               per-material progress. */}
-          {itemType === "work" && kind === "work" && (
-            <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
-              <p className="mb-3 text-sm font-medium">
-                Required materials (BOM)
-              </p>
+          <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
+            <p className="mb-3 text-sm font-medium">Required materials (BOM)</p>
               {linkableMaterials.length === 0 ? (
                 <p className="text-xs text-amber-600">
                   No materials in this project&apos;s inventory yet — add stock
@@ -485,15 +376,13 @@ export function BoqItemDialog({
                   </p>
                 </>
               )}
-            </div>
-          )}
+          </div>
 
-          {/* Progress trackers — for kind=work items (add and edit).
+          {/* Progress trackers — always available, every line is a work line.
               Defaults to Material enabled (cap = the item's agreed quantity).
               Weights are auto-computed as an equal split among enabled
               trackers — no manual %. */}
-          {itemType === "work" && kind === "work" && (
-            <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
+          <div className="mb-4 rounded-xl border border-slate-200 p-4 dark:border-zinc-700">
               <p className="mb-3 text-sm font-medium">Progress trackers</p>
 
               <div className="space-y-3">
@@ -592,8 +481,7 @@ export function BoqItemDialog({
                   </div>
                 )}
               </div>
-            </div>
-          )}
+          </div>
 
           {error && (
             <p className="mt-3 text-sm text-red-600">{error}</p>

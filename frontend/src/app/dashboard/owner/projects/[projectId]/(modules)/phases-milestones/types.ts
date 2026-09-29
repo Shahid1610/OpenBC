@@ -39,7 +39,7 @@ export interface MilestoneRow {
   /** "IT{item_number}" for BOQ-linked milestones; null for manual. */
   code: string | null;
   unit: string | null;
-  /** BOQ item kind ("labour" | "equipment_hire" | "material" | …) for BOQ-linked milestones. */
+  /** BOQ item kind — always "work" (BOQ-linked milestones). */
   kind: string | null;
   agreed_quantity: number | null;
   measured_quantity: number;

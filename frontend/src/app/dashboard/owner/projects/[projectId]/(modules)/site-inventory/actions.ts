@@ -383,9 +383,11 @@ export async function getSiteInventoryData(
   });
 
   // 8. BOQ "work done" lines (optional issue target) — a work line is eligible
-  //     when its BOM (boq_item_materials) still has material that can be logged
-  //     against it, i.e. at least one component with required − issued > 0. The
-  //     dialog picks the work line first, then one of its materials.
+  //     only when material progress tracking is switched on for it
+  //     (boq_item_progress_config.material_enabled = true) AND its BOM
+  //     (boq_item_materials) still has material that can be logged against it,
+  //     i.e. at least one component with required − issued > 0. The dialog picks
+  //     the work line first, then one of its materials.
   //     "issued" is the stock ledger: inventory_transactions rows with
   //     transaction_type = 'issued' and boq_item_id = the work line. This is the
   //     same source the BOQ progress-tracker panel reads, so both agree.
@@ -428,6 +430,29 @@ export async function getSiteInventoryData(
         required: Number(row.required_quantity ?? 0),
       });
       componentsByItem.set(row.boq_item_id, list);
+    }
+  }
+
+  /* Keep only the work lines that track material progress — a line with the
+     tracker off is not a valid issue target, even if it has a BOM. */
+  if (workItemIds.length > 0) {
+    const { data: cfgRows, error: cfgErr } = await supabase
+      .from("boq_item_progress_config")
+      .select("boq_item_id")
+      .in("boq_item_id", workItemIds)
+      .eq("material_enabled", true);
+
+    if (cfgErr) {
+      console.error("Error loading BOQ progress-tracker config:", cfgErr);
+    } else {
+      const tracked = new Set(
+        ((cfgRows ?? []) as Array<{ boq_item_id: string }>).map(
+          (r) => r.boq_item_id
+        )
+      );
+      for (const id of [...componentsByItem.keys()]) {
+        if (!tracked.has(id)) componentsByItem.delete(id);
+      }
     }
   }
 
@@ -618,10 +643,13 @@ export async function issueStockAction(
   const supabase = await createClient();
 
   // Optional BOQ linkage: an issue applied to a work line must name one of that
-  // line's BOM materials and stay within its remaining planned quantity. The DB
-  // RPC re-checks both (SECURITY DEFINER) and refreshes the work line's
-  // milestone in the same transaction, so stock is never deducted on a BOQ
-  // failure. We pre-validate here so the user gets a clear message first.
+  // line's BOM materials and stay within its remaining planned quantity. This cap
+  // is deliberate and applies ONLY to the Inventory Issue Stock flow — the BOQ
+  // Material progress tracker deliberately allows logging real over-consumption
+  // (it calls logMaterialUsage, not this action), so the shared DB RPC cannot
+  // enforce an over-issue cap. The RPC still writes the ledger row and refreshes
+  // the work line's milestone in the same transaction. We pre-validate membership
+  // and remaining here so the user gets a clear message first.
   if (input.boqItemId) {
     const { data: boqItem, error: itemError } = await supabase
       .from("boq_items")
