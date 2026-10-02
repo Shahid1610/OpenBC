@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { supabaseBrowser } from "@/lib/supabase/client"
 import { Button } from "@/components/ui/button"
 import { type EnabledModule } from "@/lib/server/modules/registry"
+import { SidebarLink } from "./SidebarLink"
 
 import {
   type Icon as TablerIcon,
@@ -252,15 +253,6 @@ export function Sidebar({
   }, [projectId])
 
   /* =======================================================
-     NAVIGATION
-  ======================================================= */
-
-  function navigate(href: string) {
-    router.push(href)
-    setSidebarOpen(false)
-  }
-
-  /* =======================================================
      ACTIVE LINK
   ======================================================= */
 
@@ -292,29 +284,16 @@ export function Sidebar({
       <ul className="space-y-1">
         {items.map((item) => {
           const active = isActive(item.href)
-          const Icon = item.icon
 
           return (
             <li key={item.href}>
-              <Button
-                type="button"
-                variant={active ? "secondary" : "ghost"}
-                onClick={() => navigate(item.href)}
-                className={`
-                  h-11 w-full justify-start gap-3 rounded-lg
-                  ${
-                    active
-                      ? "bg-blue-600 text-white hover:bg-blue-600 hover:text-white"
-                      : ""
-                  }
-                `}
-              >
-                <Icon className="h-5 w-5 shrink-0" />
-
-                <span className="truncate">
-                  {item.label}
-                </span>
-              </Button>
+              <SidebarLink
+                href={item.href}
+                label={item.label}
+                icon={item.icon}
+                active={active}
+                onClick={() => setSidebarOpen(false)}
+              />
             </li>
           )
         })}
@@ -463,20 +442,14 @@ export function Sidebar({
 
               {/* ALL PROJECTS */}
 
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() =>
-                  navigate("/dashboard/owner/projects")
-                }
-                className="mb-4 h-10 w-full justify-start gap-3"
-              >
-                <IconArrowLeft className="h-4 w-4" />
-
-                <span>
-                  All Projects
-                </span>
-              </Button>
+              <SidebarLink
+                href="/dashboard/owner/projects"
+                label="All Projects"
+                icon={IconArrowLeft}
+                compact
+                className="mb-4 px-2.5"
+                onClick={() => setSidebarOpen(false)}
+              />
 
               {/* PROJECT NAME */}
 
@@ -486,36 +459,15 @@ export function Sidebar({
 
               {/* OVERVIEW */}
 
-              <Button
-                type="button"
-                variant={
-                  isActive(
-                    `/dashboard/owner/projects/${projectId}/overview`
-                  )
-                    ? "secondary"
-                    : "ghost"
-                }
-                onClick={() =>
-                  navigate(
-                    `/dashboard/owner/projects/${projectId}/overview`
-                  )
-                }
-                className={`
-                  h-11 w-full justify-start gap-3 rounded-lg
-
-                  ${
-                    isActive(
-                      `/dashboard/owner/projects/${projectId}/overview`
-                    )
-                      ? "bg-blue-600 text-white hover:bg-blue-600 hover:text-white"
-                      : ""
-                  }
-                `}
-              >
-                <IconLayoutDashboard className="h-5 w-5" />
-
-                Overview
-              </Button>
+              <SidebarLink
+                href={`/dashboard/owner/projects/${projectId}/overview`}
+                label="Overview"
+                icon={IconLayoutDashboard}
+                active={isActive(
+                  `/dashboard/owner/projects/${projectId}/overview`
+                )}
+                onClick={() => setSidebarOpen(false)}
+              />
             </div>
           )}
 
@@ -526,22 +478,14 @@ export function Sidebar({
           <nav className="flex-1 overflow-y-auto px-3 py-4">
 
             {!inProject && (
-              <Button
-                type="button"
-                variant={
-                  pathname === "/dashboard/owner"
-                    ? "secondary"
-                    : "ghost"
-                }
-                onClick={() =>
-                  navigate("/dashboard/owner")
-                }
-                className="mb-1 h-11 w-full justify-start gap-3"
-              >
-                <IconLayoutDashboard className="h-5 w-5 shrink-0" />
-
-                Dashboard
-              </Button>
+              <SidebarLink
+                href="/dashboard/owner"
+                label="Dashboard"
+                icon={IconLayoutDashboard}
+                active={pathname === "/dashboard/owner"}
+                className="mb-1"
+                onClick={() => setSidebarOpen(false)}
+              />
             )}
 
             {inProject && projectId ? (
@@ -635,30 +579,16 @@ export function Sidebar({
                           {group.children.map((child) => {
                             const active = isActive(child.href)
 
-                            const ChildIcon = child.icon
-
                             return (
                               <li key={child.href}>
-                                <Button
-                                  type="button"
-                                  variant={
-                                    active ? "secondary" : "ghost"
-                                  }
-                                  onClick={() =>
-                                    navigate(child.href)
-                                  }
-                                  className={`h-10 w-full justify-start gap-3 rounded-lg pl-6 ${
-                                    active
-                                      ? "bg-blue-600 text-white hover:bg-blue-600 hover:text-white"
-                                      : ""
-                                  }`}
-                                >
-                                  <ChildIcon className="h-5 w-5 shrink-0" />
-
-                                  <span className="truncate">
-                                    {child.label}
-                                  </span>
-                                </Button>
+                                <SidebarLink
+                                  href={child.href}
+                                  label={child.label}
+                                  icon={child.icon}
+                                  active={active}
+                                  compact
+                                  onClick={() => setSidebarOpen(false)}
+                                />
                               </li>
                             )
                           })}
